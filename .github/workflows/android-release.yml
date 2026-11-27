@@ -4,12 +4,18 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing release tag, e.g. v0.1.0'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: qcy-srv-release-${{ github.ref }}
+  group: qcy-srv-release-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -18,15 +24,25 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Validate requested release ref
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Release tag must be vMAJOR.MINOR.PATCH' >&2
+            exit 1
+          fi
+
       - name: Check out release tag
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          ref: ${{ inputs.release_tag || github.ref }}
 
       - name: Validate tag and derive APK version
         id: version
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: bash ./ci/validate-release-tag.sh "$RELEASE_TAG"
 
       - name: Set up Java 21
@@ -81,7 +97,7 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail
