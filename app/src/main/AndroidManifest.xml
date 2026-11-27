@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <application android:label="QCY Service" android:allowBackup="false"
+        android:supportsRtl="true" android:usesCleartextTraffic="false">
+        <service android:name=".QcyService" android:enabled="true"
+            android:exported="true" android:foregroundServiceType="connectedDevice" />
+        <receiver android:name=".CommandReceiver" android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="cz.pitriss.qcysrv.START" />
+                <action android:name="cz.pitriss.qcysrv.STOP" />
+                <action android:name="cz.pitriss.qcysrv.GET_STATUS" />
+                <action android:name="cz.pitriss.qcysrv.GET_ANC_TEXT" />
+                <action android:name="cz.pitriss.qcysrv.GET_EQ" />
+                <action android:name="cz.pitriss.qcysrv.GET_DEVICE_INFO" />
+                <action android:name="cz.pitriss.qcysrv.SET_EQ" />
+                <action android:name="cz.pitriss.qcysrv.PROBE_EQ" />
+                <action android:name="cz.pitriss.qcysrv.RESTORE_EQ_BACKUP" />
+                <action android:name="cz.pitriss.qcysrv.REFRESH" />
+                <action android:name="cz.pitriss.qcysrv.SET_ANC" />
+                <action android:name="cz.pitriss.qcysrv.SET_SWITCH" />
+                <action android:name="cz.pitriss.qcysrv.AI_OFF" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".BootReceiver" android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

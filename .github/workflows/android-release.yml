@@ -1,0 +1,92 @@
+name: Android release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qcy-srv-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android-release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Validate tag and derive APK version
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: bash ./ci/validate-release-tag.sh "$RELEASE_TAG"
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        run: sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.9'
+
+      - name: Run existing project tests
+        run: bash ./test-protocol.sh
+
+      - name: Test targeted ANC and BLE retry policies
+        shell: bash
+        run: |
+          mkdir -p .tmp/ci-java
+          javac -d .tmp/ci-java \
+            app/src/main/java/cz/pitriss/qcysrv/QcyProtocol.java \
+            app/src/main/java/cz/pitriss/qcysrv/QcyAncTargetRequest.java \
+            app/src/main/java/cz/pitriss/qcysrv/QcyBleRetryPolicy.java \
+            tests/AncTargetRequestSelfTest.java \
+            tests/BleRetryPolicySelfTest.java
+          java -cp .tmp/ci-java AncTargetRequestSelfTest
+          java -cp .tmp/ci-java BleRetryPolicySelfTest
+
+      - name: Build unsigned universal release APK
+        env:
+          QCY_CI_VERSION_NAME: ${{ steps.version.outputs.name }}
+          QCY_CI_VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: gradle --no-daemon --init-script ./ci/release-version.init.gradle :app:assembleRelease
+
+      - name: Sign, verify and checksum release APK
+        env:
+          QCY_CI_VERSION_NAME: ${{ steps.version.outputs.name }}
+          QCY_CI_VERSION_CODE: ${{ steps.version.outputs.code }}
+          QCY_RELEASE_KEYSTORE_BASE64: ${{ secrets.QCY_RELEASE_KEYSTORE_BASE64 }}
+          QCY_RELEASE_STORE_PASSWORD: ${{ secrets.QCY_RELEASE_STORE_PASSWORD }}
+          QCY_RELEASE_KEY_PASSWORD: ${{ secrets.QCY_RELEASE_KEY_PASSWORD }}
+          QCY_RELEASE_KEY_ALIAS: ${{ secrets.QCY_RELEASE_KEY_ALIAS }}
+        run: bash ./ci/sign-release-apk.sh
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "$RELEASE_TAG" \
+            "dist/qcy-srv-${RELEASE_TAG}-universal.apk" \
+            dist/SHA256SUMS \
+            --verify-tag --draft --generate-notes --title "qcy-srv ${RELEASE_TAG}"
+          gh release edit "$RELEASE_TAG" --draft=false

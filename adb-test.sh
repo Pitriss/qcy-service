@@ -1,0 +1,79 @@
+#!/bin/sh
+set -eu
+PACKAGE=cz.pitriss.qcysrv
+RECEIVER="$PACKAGE/.CommandReceiver"
+case "${1:-help}" in
+  install)
+    apk="${2:-./qcy-srv-debug.apk}"
+    adb install -r "$apk"
+    adb shell pm grant "$PACKAGE" android.permission.BLUETOOTH_CONNECT
+    adb shell pm grant "$PACKAGE" android.permission.BLUETOOTH_SCAN
+    adb shell pm grant "$PACKAGE" android.permission.POST_NOTIFICATIONS
+    ;;
+  start) adb shell am start-foreground-service -n "$PACKAGE/.QcyService" ;;
+  stop) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.STOP" ;;
+  status|status-json|status-compact|status-raw)
+    answer=$(adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_STATUS")
+    if [ "$1" = status-raw ]; then
+      printf '%s\n' "$answer"
+    else
+      case "$1" in
+        status) mode=pretty ;;
+        status-json) mode=json ;;
+        *) mode=compact ;;
+      esac
+      printf '%s\n' "$answer" | python3 "$(dirname "$0")/tools/qcy-status.py" "$mode"
+    fi
+    ;;
+  anc-text)
+    answer=$(adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_ANC_TEXT")
+    case "$answer" in
+      *'data="'*'"'*) printf '%s\n' "$answer" | sed -n 's/^Broadcast completed:.*data="\([^"]*\)".*$/\1/p' ;;
+      *) printf '%s\n' "$answer" >&2; exit 1 ;;
+    esac
+    ;;
+  eq-text|battery-text)
+    answer=$(adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_STATUS")
+    printf '%s\n' "$answer" | python3 "$(dirname "$0")/tools/qcy-status.py" "$1"
+    ;;
+  refresh) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.REFRESH" ;;
+  eq) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_EQ" ;;
+  device-info) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_DEVICE_INFO" ;;
+  eq-set)
+    [ "$#" -eq 5 ] || { echo 'Use: bash ./adb-test.sh eq-set <band 1..12|0> <freq|gain|q|master> <integer centi-units> <expected_sha256> (master: band 0, -1500..-1200)' >&2; exit 2; }
+    adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.SET_EQ" --ei band "$2" --es field "$3" --ei value "$4" --es expected_sha256 "$5"
+    ;;
+  eq-match-first)
+    [ "$#" -eq 1 ] || { echo 'Use: bash ./adb-test.sh eq-match-first' >&2; exit 2; }
+    source_file=.tmp/qcy-eq-first-C4339617CFB5.bin
+    source_hash=b5cab2088069e71980d75221b201cd9e3b9cf5d8aab8e7ce6ca6bb8a59938ed1
+    target_hash=f83f3d501491a0f79843abd1703a0d803aa75b3152f510b8bd5f4f9d92bedaf7
+    target_mac=C4:33:96:15:0C:E3
+    [ -f "$source_file" ] || { echo 'Source EQ snapshot missing from .tmp/' >&2; exit 1; }
+    [ "$(sha256sum "$source_file" | cut -d ' ' -f 1)" = "$source_hash" ] || { echo 'Source EQ hash differs' >&2; exit 1; }
+    source_hex=$(od -An -v -tx1 "$source_file" | tr -d '[:space:]')
+    [ "${#source_hex}" -eq 174 ] || { echo 'Source EQ must be 87 bytes' >&2; exit 1; }
+    adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.MATCH_EQ_FIRST" --es target_mac "$target_mac" --es expected_sha256 "$target_hash" --es source_sha256 "$source_hash" --es source_hex "$source_hex"
+    ;;
+  eq-probe)
+    [ "$#" -eq 2 ] || { echo 'Use: bash ./adb-test.sh eq-probe <sha256 of saved 87-byte EQ>' >&2; exit 2; }
+    adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.PROBE_EQ" --es expected_sha256 "$2"
+    ;;
+  eq-restore) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.RESTORE_EQ_BACKUP" ;;
+  anc) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.SET_ANC" --es mode anc --es scene "${2:-noisy}" --ei strength "${3:-2}" ;;
+  transparency) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.SET_ANC" --es mode transparency --ei strength "${2:-4}" ;;
+  off) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.SET_ANC" --es mode off ;;
+  anc-target)
+    [ "$#" -ge 4 ] && [ "$#" -le 5 ] || { echo 'Use: bash ./adb-test.sh anc-target <MAC> anc|transparency|off <strength> [scene]' >&2; exit 2; }
+    adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.SET_ANC_FOR_DEVICE" --es target_mac "$2" --es mode "$3" --es scene "${5:-noisy}" --ei strength "$4"
+    ;;
+  ai-off) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.AI_OFF" ;;
+  switch)
+    [ "$#" -eq 3 ] || { echo 'Use: bash ./adb-test.sh switch ldac|multipoint|wind_detection|dynamic_eq|sleep_mode true|false' >&2; exit 2; }
+    adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.SET_SWITCH" --es name "$2" --ez enabled "$3"
+    ;;
+  log) adb logcat -v time -s QcySrv ;;
+  *)
+    printf '%s\n' 'Pouziti: bash ./adb-test.sh install [APK] | start | status | status-json | status-compact | status-raw | anc-text | eq-text | battery-text | refresh | eq | device-info | eq-set <band|0> <freq|gain|q|master> <value> <sha256> | eq-match-first | eq-probe <sha256> | eq-restore | anc [scene [0..2]] | transparency [0..6] | off | anc-target <MAC> <mode> <strength> [scene] | switch <name> <true|false> | ai-off | log | stop'
+    ;;
+esac

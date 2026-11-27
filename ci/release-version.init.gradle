@@ -1,0 +1,27 @@
+// CI-only Gradle init script. Does not change the checked-in debug build config.
+// AGP 7+ finalizeDsl is invoked after app/build.gradle has configured defaultConfig.
+def releaseName = System.getenv('QCY_CI_VERSION_NAME')
+def releaseCodeRaw = System.getenv('QCY_CI_VERSION_CODE')
+if (!releaseName || !releaseCodeRaw) {
+    throw new GradleException('QCY_CI_VERSION_NAME / QCY_CI_VERSION_CODE must be set')
+}
+if (!(releaseName ==~ /\d+\.\d+\.\d+/) || !(releaseCodeRaw ==~ /[1-9]\d*/)) {
+    throw new GradleException('Invalid CI APK version')
+}
+int releaseCode = Integer.parseInt(releaseCodeRaw)
+
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            def components = project.extensions.findByName('androidComponents')
+            if (components == null) {
+                throw new GradleException('AndroidComponentsExtension missing from :app')
+            }
+            components.finalizeDsl { dsl ->
+                dsl.defaultConfig.versionName = releaseName
+                dsl.defaultConfig.versionCode = releaseCode
+                println "CI release APK version: ${releaseName} (${releaseCode})"
+            }
+        }
+    }
+}

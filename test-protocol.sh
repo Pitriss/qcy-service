@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+classes=$(mktemp -d)
+trap 'rm -rf "$classes"' EXIT
+javac -d "$classes" app/src/main/java/cz/pitriss/qcysrv/QcyProtocol.java app/src/main/java/cz/pitriss/qcysrv/QcyAncText.java app/src/main/java/cz/pitriss/qcysrv/QcyHumanStatus.java app/src/main/java/cz/pitriss/qcysrv/QcyDeviceIdentity.java tests/ProtocolSelfTest.java tests/AncTextSelfTest.java tests/HumanStatusSelfTest.java tests/DeviceIdentitySelfTest.java
+java -cp "$classes" ProtocolSelfTest
+java -cp "$classes" AncTextSelfTest
+java -cp "$classes" HumanStatusSelfTest
+java -cp "$classes" DeviceIdentitySelfTest
+python3 ./tests/test-device-routing.py

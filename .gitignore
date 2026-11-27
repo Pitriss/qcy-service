@@ -1,0 +1,30 @@
+.gradle/
+**/build/
+local.properties
+.idea/
+*.iml
+
+# Local diagnostics and build outputs
+/.log/
+/.tmp/
+/.gradle/
+/build/
+/app/build/
+/local.properties
+__pycache__/
+*.pyc
+*.class
+
+# Local backups, captured data and development patches
+/orig/
+*.apk
+*.patch
+*.orig
+*.bak
+/qcy-*.log
+/qcy-bluetooth-dump.txt
+/adb-test-*-restored.sh
+/qcy-srv-apply-v*.sh
+
+# Local reference materials
+/doplnky/

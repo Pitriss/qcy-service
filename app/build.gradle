@@ -1,0 +1,17 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'cz.pitriss.qcysrv'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'cz.pitriss.qcysrv'
+        minSdk 31
+        targetSdk 33
+        versionCode 1
+        versionName '0.1.0-alpha'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

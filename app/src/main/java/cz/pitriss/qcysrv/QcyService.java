@@ -1,0 +1,142 @@
+package cz.pitriss.qcysrv;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
+import android.os.IBinder;
+import android.util.Log;
+
+import org.json.JSONObject;
+
+/** No Activity. Android foreground service receives intents through CommandReceiver. */
+public final class QcyService extends Service {
+    private static final String CHANNEL = "qcy-a30-background";
+    private static final int NOTIFICATION_ID = 8076;
+    private QcyGatt connection;
+    private static volatile QcyService active;
+
+    public static boolean isRunning() { return active != null; }
+
+    public static boolean dispatchToRunning(Intent intent) {
+        QcyService service = active;
+        if (service == null || service.connection == null) return false;
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> service.handle(intent));
+        return true;
+    }
+    private String lastSummary = "Starting";
+
+    @Override public void onCreate() {
+        super.onCreate();
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "QCY A30", NotificationManager.IMPORTANCE_LOW));
+        try {
+            Notification notification = notification();
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+        } catch (RuntimeException e) {
+            Log.e(QcyApi.TAG, "Cannot enter foreground: " + e, e);
+            stopSelf();
+            return;
+        }
+        connection = new QcyGatt(this, status -> {
+            QcyApi.publish(this, status);
+            String mode = status.optString("anc_mode", "unknown");
+            lastSummary = status.optBoolean("connected", false) ? "Connected · ANC " + mode :
+                    "A30: " + status.optString("connection_phase", "disconnected");
+            manager.notify(NOTIFICATION_ID, notification());
+        });
+        active = this;
+    }
+
+    private Notification notification() {
+        return new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setContentTitle("QCY MeloBuds A30")
+                .setContentText(lastSummary)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .build();
+    }
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (connection == null) return START_NOT_STICKY;
+        handle(intent);
+        return START_STICKY;
+    }
+
+    private void handle(Intent intent) {
+        String action = intent == null ? QcyApi.START : intent.getAction();
+        if (action == null || QcyApi.START.equals(action)) connection.start();
+        else if (QcyApi.REFRESH.equals(action)) connection.refresh();
+        else if (QcyApi.GET_EQ.equals(action)) connection.readEq();
+        else if (QcyApi.GET_DEVICE_INFO.equals(action)) connection.readDeviceInfo();
+        else if (QcyApi.SET_EQ.equals(action)) {
+            if (intent == null || !intent.hasExtra("band") || !intent.hasExtra("field")
+                    || !intent.hasExtra("value") || !intent.hasExtra("expected_sha256")) {
+                QcyApi.error(this, "SET_EQ needs band, field, value, expected_sha256");
+            } else {
+                try {
+                    connection.setEq(intent.getIntExtra("band", 0),
+                            intent.getStringExtra("field"), intent.getIntExtra("value", 0),
+                            intent.getStringExtra("expected_sha256"));
+                } catch (ClassCastException ex) {
+                    QcyApi.error(this, "SET_EQ extras have invalid types");
+                }
+            }
+        } else if (QcyApi.MATCH_EQ_FIRST.equals(action)) {
+            if (intent == null || !intent.hasExtra("target_mac") || !intent.hasExtra("expected_sha256")
+                    || !intent.hasExtra("source_sha256") || !intent.hasExtra("source_hex")) {
+                QcyApi.error(this, "MATCH_EQ_FIRST needs target_mac, expected_sha256, source_sha256 and source_hex");
+            } else {
+                connection.matchEqFirst(intent.getStringExtra("target_mac"),
+                        intent.getStringExtra("expected_sha256"),
+                        intent.getStringExtra("source_sha256"), intent.getStringExtra("source_hex"));
+            }
+        } else if (QcyApi.PROBE_EQ.equals(action)) {
+            if (intent == null || !intent.hasExtra("expected_sha256"))
+                QcyApi.error(this,"PROBE_EQ needs --es expected_sha256 <64 hex characters>");
+            else connection.probeEq(intent.getStringExtra("expected_sha256"));
+        } else if (QcyApi.RESTORE_EQ_BACKUP.equals(action)) connection.restoreEqBackup();
+        else if (QcyApi.SET_ANC.equals(action)) {
+            if (intent == null || !intent.hasExtra("mode")) {
+                QcyApi.error(this, "SET_ANC requires --es mode anc|off|transparency");
+            } else {
+                String mode = intent.getStringExtra("mode");
+                String scene = intent.getStringExtra("scene");
+                int strength = intent.getIntExtra("strength", "transparency".equals(mode) ? 4 : 2);
+                connection.setAnc(mode, scene, strength);
+            }
+        } else if (QcyApi.SET_ANC_FOR_DEVICE.equals(action)) {
+            if (intent == null || !intent.hasExtra("target_mac") || !intent.hasExtra("mode")) {
+                QcyApi.error(this, "SET_ANC_FOR_DEVICE requires target_mac and mode");
+            } else {
+                try {
+                    String mode = intent.getStringExtra("mode");
+                    connection.setAncForDevice(intent.getStringExtra("target_mac"), mode,
+                            intent.getStringExtra("scene"),
+                            intent.getIntExtra("strength", "transparency".equals(mode) ? 4 : 2));
+                } catch (ClassCastException ex) {
+                    QcyApi.error(this, "SET_ANC_FOR_DEVICE extras have invalid types");
+                }
+            }
+        } else if (QcyApi.AI_OFF.equals(action)) connection.aiOff();
+        else if (QcyApi.SET_SWITCH.equals(action)) {
+            if (intent == null || !intent.hasExtra("name") || !intent.hasExtra("enabled")) {
+                QcyApi.error(this, "SET_SWITCH needs --es name <switch> --ez enabled true|false");
+            } else connection.setSwitch(intent.getStringExtra("name"), intent.getBooleanExtra("enabled", false));
+        }
+    }
+    @Override public IBinder onBind(Intent intent) { return null; }
+    @Override public void onDestroy() {
+        active = null;
+        if (connection != null) connection.close();
+        super.onDestroy();
+    }
+}
