@@ -39,6 +39,8 @@ case "${1:-help}" in
   refresh) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.REFRESH" ;;
   eq) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_EQ" ;;
   eq-capacity) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_EQ_CAPACITY" ;;
+  eq-left) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_EQ_LEFT" ;;
+  eq-right) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_EQ_RIGHT" ;;
   device-info) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_DEVICE_INFO" ;;
   eq-set)
     [ "$#" -eq 5 ] || { echo 'Use: bash ./adb-test.sh eq-set <band 1..12|0> <freq|gain|q|master> <integer centi-units> <expected_sha256> (master: band 0, -1500..-1200)' >&2; exit 2; }
@@ -75,6 +77,6 @@ case "${1:-help}" in
     ;;
   log) adb logcat -v time -s QcySrv ;;
   *)
-    printf '%s\n' 'Pouziti: bash ./adb-test.sh install [APK] | start | status | status-json | status-compact | status-raw | anc-text | eq-text | battery-text | refresh | eq | device-info | eq-set <band|0> <freq|gain|q|master> <value> <sha256> | eq-match-first | eq-probe <sha256> | eq-restore | anc [scene [0..2]] | transparency [0..6] | off | anc-target <MAC> <mode> <strength> [scene] | switch <name> <true|false> | ai-off | log | stop'
+    printf '%s\n' 'Pouziti: bash ./adb-test.sh install [APK] | start | status | status-json | status-compact | status-raw | anc-text | eq-text | battery-text | refresh | eq | eq-capacity | eq-left | eq-right | device-info | eq-set <band|0> <freq|gain|q|master> <value> <sha256> | eq-match-first | eq-probe <sha256> | eq-restore | anc [scene [0..2]] | transparency [0..6] | off | anc-target <MAC> <mode> <strength> [scene] | switch <name> <true|false> | ai-off | log | stop'
     ;;
 esac

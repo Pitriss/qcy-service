@@ -19,6 +19,9 @@ public final class QcyProtocol {
     public static final int ITEM_EQ = 0x22;
     /** Candidate max-custom-EQ count read (0x44); not confirmed on A30. */
     public static final int ITEM_EQ_CAPACITY = 0x44;
+    /** Candidate per-side EQ reads. Their availability on A30 is unconfirmed. */
+    public static final int ITEM_EQ_LEFT = 0x46;
+    public static final int ITEM_EQ_RIGHT = 0x47;
     public static final int ITEM_BATTERY = 0x2F;
     public static final int ITEM_GAME_MODE = 0x09;
     public static final int ITEM_LDAC = 0x23;

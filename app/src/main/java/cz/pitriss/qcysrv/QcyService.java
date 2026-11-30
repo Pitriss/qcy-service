@@ -77,6 +77,8 @@ public final class QcyService extends Service {
         else if (QcyApi.REFRESH.equals(action)) connection.refresh();
         else if (QcyApi.GET_EQ.equals(action)) connection.readEq();
         else if (QcyApi.GET_EQ_CAPACITY.equals(action)) connection.readEqCapacity();
+        else if (QcyApi.GET_EQ_LEFT.equals(action)) connection.readEqLeft();
+        else if (QcyApi.GET_EQ_RIGHT.equals(action)) connection.readEqRight();
         else if (QcyApi.GET_DEVICE_INFO.equals(action)) connection.readDeviceInfo();
         else if (QcyApi.SET_EQ.equals(action)) {
             if (intent == null || !intent.hasExtra("band") || !intent.hasExtra("field")
