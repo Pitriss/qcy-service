@@ -83,6 +83,7 @@ public final class CommandReceiver extends BroadcastReceiver {
                 && !QcyApi.GET_EQ.equals(action) && !QcyApi.GET_DEVICE_INFO.equals(action)
                 && !QcyApi.GET_EQ_CAPACITY.equals(action)
                 && !QcyApi.GET_EQ_LEFT.equals(action) && !QcyApi.GET_EQ_RIGHT.equals(action)
+                && !QcyApi.EQ_COPY_PREPARE.equals(action)
                 && !QcyApi.SET_EQ.equals(action) && !QcyApi.MATCH_EQ_FIRST.equals(action)
                 && !QcyApi.PROBE_EQ.equals(action) && !QcyApi.RESTORE_EQ_BACKUP.equals(action)
                 && !QcyApi.SET_ANC.equals(action) && !QcyApi.SET_ANC_FOR_DEVICE.equals(action)

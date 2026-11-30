@@ -79,6 +79,21 @@ public final class QcyService extends Service {
         else if (QcyApi.GET_EQ_CAPACITY.equals(action)) connection.readEqCapacity();
         else if (QcyApi.GET_EQ_LEFT.equals(action)) connection.readEqLeft();
         else if (QcyApi.GET_EQ_RIGHT.equals(action)) connection.readEqRight();
+        else if (QcyApi.EQ_COPY_PREPARE.equals(action)) {
+            if (intent == null || !intent.hasExtra("source_mac") || !intent.hasExtra("target_mac")
+                    || !intent.hasExtra("source_hex") || !intent.hasExtra("source_sha256")
+                    || !intent.hasExtra("target_sha256")) {
+                QcyApi.error(this, "EQ_COPY_PREPARE requires source_mac, target_mac, source_hex and both hashes");
+            } else {
+                try {
+                    connection.prepareEqCopy(intent.getStringExtra("source_mac"),
+                            intent.getStringExtra("target_mac"), intent.getStringExtra("source_hex"),
+                            intent.getStringExtra("source_sha256"), intent.getStringExtra("target_sha256"));
+                } catch (ClassCastException ex) {
+                    QcyApi.error(this, "EQ_COPY_PREPARE extras must all be strings");
+                }
+            }
+        }
         else if (QcyApi.GET_DEVICE_INFO.equals(action)) connection.readDeviceInfo();
         else if (QcyApi.SET_EQ.equals(action)) {
             if (intent == null || !intent.hasExtra("band") || !intent.hasExtra("field")
