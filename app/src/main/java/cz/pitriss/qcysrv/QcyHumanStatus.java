@@ -27,15 +27,23 @@ public final class QcyHumanStatus {
         }
     }
 
+    /** Display-only classification; the custom preset's name is not in item 0x22. */
+    private static boolean customIndex(int index) {
+        return index >= 0x80 && index <= 0xFF;
+    }
+
     public static boolean eqAvailable(boolean ready, Integer index) {
-        return ready && index != null && presetName(index) != null;
+        return ready && index != null && (presetName(index) != null || customIndex(index));
     }
 
     public static String eqText(boolean ready, Integer index) {
         if (!ready) return "Unavailable";
         if (index == null) return "Unknown";
         String label = presetName(index);
-        return label == null ? "Unknown (index " + index + ")" : label;
+        if (label != null) return label;
+        if (customIndex(index))
+            return String.format(java.util.Locale.ROOT, "Custom EQ (0x%02X)", index);
+        return "Unknown (index " + index + ")";
     }
 
     private static boolean validBattery(int level) { return level >= 0 && level <= 100; }

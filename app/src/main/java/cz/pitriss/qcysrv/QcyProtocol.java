@@ -209,9 +209,15 @@ public final class QcyProtocol {
     private static int le16Signed(byte[] bytes, int pos) {
         return (short)le16(bytes,pos);
     }
-    /** Decode only the two observed 7- and 12-filter responses. */
+    /**
+     * Read-only 0x22 decoder: [preset u8, master s16LE, N * 7-byte filters].
+     * Real A30 captures include 7 (52 bytes), 8 (59 bytes) and 12 (87 bytes).
+     * Keep a conservative 20-filter read cap; this does NOT expand write support.
+     * Preserve every type byte, including vendor-specific 0x05 and 0xFF.
+     */
     public static EqState decodeEq(byte[] value) {
-        if (value == null || (value.length != 3 + 7*7 && value.length != 3 + 12*7)) return null;
+        if (value == null || value.length < 10 || (value.length - 3) % 7 != 0
+                || (value.length - 3) / 7 > 20) return null;
         List<EqFilter> filters = new ArrayList<>();
         for (int off=3; off<value.length; off+=7) {
             filters.add(new EqFilter(le16(value,off), le16Signed(value,off+2),

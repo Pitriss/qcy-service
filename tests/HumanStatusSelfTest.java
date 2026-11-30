@@ -31,6 +31,11 @@ public final class HumanStatusSelfTest {
         eq("Soft Immersion", true, 15);
         eq("Original Sound Enhancement", true, 16);
         eq("Clear Vocals", true, 17);
+        eq("Custom EQ (0x81)", true, 0x81);
+        eq("Custom EQ (0x82)", true, 0x82);
+        avail(true, QcyHumanStatus.eqAvailable(true, 0x81));
+        avail(true, QcyHumanStatus.eqAvailable(true, 0x82));
+        avail(false, QcyHumanStatus.eqAvailable(false, 0x81));
         eq("Unknown (index 0)", true, 0);
         eq("Unknown (index 7)", true, 7);
         eq("Unknown (index 42)", true, 42);

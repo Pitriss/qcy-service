@@ -17,9 +17,15 @@ New fields:
 | --- | --- |
 | `eq_read_state` | `idle`, `pending`, `ready`, `timeout`, `rcsp_error`, `unsupported_layout`, `interrupted`, `not_ready` |
 | `eq_read_ms` | Timestamp of the latest successfully decoded EQ payload in the current BLE session, or `null` |
-| `eq_payload_bytes` | Raw payload length, normally `52` or `87`, or `null` |
+| `eq_payload_bytes` | Raw payload length; observed `52`, `59` and `87`, or `null` |
 | `eq_filters` | Array of decoded filter objects, or `null` until available |
 | `eq_master_editable` | Whether the currently connected device meets the service's **existing** guarded master-edit rules |
+
+The item `0x22` reader accepts a three-byte header (`preset`, signed
+centi-dB master gain) followed by whole seven-byte filter records. It rejects
+partial records, empty lists and more than 20 records. This is a **read-only**
+expansion; an accepted structure does not prove that its filter types can be
+safely written or interpreted acoustically.
 
 Each `eq_filters` object contains:
 
@@ -40,10 +46,21 @@ The numbers above are **illustrative**, not a factory preset. The `editable`
 flag is calculated from the existing firmware/MTU safeguards, preset index,
 filter count and verified filter type. It does not enable any new writes.
 
-Known read-only EQ layouts currently contain **7** or **12** parametric
-filters, not a guaranteed 7/9-band GUI. Do not hard-code a number of bands.
-`eq_preset_index` and `eq_text` describe the currently reported preset;
-**they do not enumerate presets supported by the device**.
+Measured read-only EQ layouts contain **7** (52 B), **8** (59 B) or **12**
+(87 B) records. The eight-record variant was observed on A30 after QCY Audio
+saved separate custom EQ profiles as slots `0x81` ("mmm") and `0x82` ("mm").
+These slot-to-name associations are observations for this pair only. Their
+names are **not in the 59-byte payload**. For unknown high-bit indexes the
+human-readable label is e.g. `Custom EQ (0x81)`, not an invented profile name.
+The raw `type` is preserved, including `0xFF` and `0x05` on the eight-record
+captures. These types remain acoustically uninterpreted.
+
+Do not infer the original QCY Audio GUI slider count from the number of wire
+records. `eq_preset_index` and `eq_text` describe the selected slot; **they do
+not enumerate stored profiles**. Existing EQ writes are unchanged: custom
+presets are read-only; 12-filter Default edits remain limited to type 2;
+7-filter Default permits only the guarded master gain operation. No new
+restoration or preset switching has been added.
 
 While `eq_read_state` is `pending`, previously cached EQ data is cleared so a
 new GUI cannot mistake an old snapshot for the new request. An explicit read

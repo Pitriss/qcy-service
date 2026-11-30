@@ -182,6 +182,50 @@ public class ProtocolSelfTest {
         } catch (IllegalArgumentException expected) { }
         check(QcyProtocol.decodeEq(new byte[86]) == null, "EQ unsupported payload length");
         check(QcyProtocol.decodeEq(null) == null, "EQ null payload");
+        // Real A30 captures 2026-11-30: two named QCY Audio custom EQ profiles.
+        // Names (mmm/mm) do NOT occur in item 0x22; only slot IDs 0x81/0x82 do.
+        byte[] customMmm = hex("81B4F61400B4FB5000021F00A8FD4600FFA00024FA3C00025E0138FF640002EE02D4FE640002540BE204500002401F2C012C010210275802960005");
+        byte[] customMm = hex("82B4F61400B4FB5000021F000CFE4600FFA00024FA3C00025E0138FF640002EE02D4FE640002540BE204500002401F2C012C010210275802960005");
+        check(customMmm.length == 59 && customMm.length == 59,
+                "custom EQ captures are 59 bytes");
+        QcyProtocol.EqState mmmState = QcyProtocol.decodeEq(customMmm);
+        QcyProtocol.EqState mmState = QcyProtocol.decodeEq(customMm);
+        check(mmmState != null && mmState != null, "custom EQ read-only decode");
+        check(mmmState.presetIndex == 0x81 && mmState.presetIndex == 0x82,
+                "custom preset IDs retained");
+        check(mmmState.masterGainCentiDb == -2380 && mmState.masterGainCentiDb == -2380,
+                "custom EQ master gain retained");
+        check(mmmState.filters.size() == 8 && mmState.filters.size() == 8,
+                "custom EQ eight filter records");
+        check(mmmState.filters.get(1).type == 255 && mmmState.filters.get(7).type == 5,
+                "custom EQ opaque filter types preserved");
+        check(mmmState.filters.get(1).frequencyHz == 31
+                && mmmState.filters.get(1).gainCentiDb == -600
+                && mmState.filters.get(1).gainCentiDb == -500,
+                "custom 31 Hz filter differs by exactly 1 dB");
+        check(Arrays.equals(customMmm,QcyProtocol.encodeEq(mmmState))
+                && Arrays.equals(customMm,QcyProtocol.encodeEq(mmState)),
+                "59-byte snapshots survive lossless read/encode roundtrip");
+        check("3cef4ae5325de0765c16669a4e3cf98699e6dcfa80012ee1ec4ed849b3d36881"
+                .equals(QcyProtocol.sha256Hex(customMmm)), "mmm snapshot checksum");
+        check("662c1a0c99fb4aa98a2c0bdbcdcf8aad44b262d2259cb56587a9c57def31fd6a"
+                .equals(QcyProtocol.sha256Hex(customMm)), "mm snapshot checksum");
+        for (int i=0;i<customMmm.length;i++) if (i!=0 && i!=12 && i!=13)
+            check(customMmm[i] == customMm[i], "custom EQ non-edited byte " + i);
+        try { QcyProtocol.eqEditFilter(customMmm,2,"gain",-500);
+            throw new AssertionError("custom EQ became writable");
+        } catch (IllegalArgumentException expected) { }
+        check(QcyProtocol.decodeEq(new byte[3]) == null, "empty EQ filters rejected");
+        check(QcyProtocol.decodeEq(new byte[9]) == null, "short EQ rejected");
+        check(QcyProtocol.decodeEq(new byte[11]) == null, "partial EQ record rejected");
+        QcyProtocol.EqState twenty = QcyProtocol.decodeEq(new byte[3 + 7 * 20]);
+        check(twenty != null && twenty.filters.size() == 20,
+                "structurally valid read-only 20-record payload");
+        check(QcyProtocol.decodeEq(new byte[3 + 7 * 21]) == null,
+                "overlong EQ read payload rejected");
+        try { QcyProtocol.encodeEq(twenty);
+            throw new AssertionError("read-only 20-filter format became writable");
+        } catch (IllegalArgumentException expected) { }
         check(java.util.Arrays.equals(QcyProtocol.encodeEq(state),eqRaw),
                 "EQ full 87-byte read/encode roundtrip");
         check("b5cab2088069e71980d75221b201cd9e3b9cf5d8aab8e7ce6ca6bb8a59938ed1"

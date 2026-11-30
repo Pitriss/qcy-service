@@ -42,6 +42,16 @@ public final class EqTelemetrySelfTest {
                 "Q exact and decimal");
         ok(!QcyEqTelemetry.masterEditable(twelve, true), "twelve-filter master not enabled");
         ok(!QcyEqTelemetry.bands(twelve, false).get(0).editable, "no guard, no filter edit");
+        QcyProtocol.EqState custom = QcyProtocol.decodeEq(QcyProtocol.fromHex(
+                "81B4F61400B4FB5000021F00A8FD4600FFA00024FA3C00025E0138FF640002EE02D4FE640002540BE204500002401F2C012C010210275802960005"));
+        ok(custom != null && custom.presetIndex == 0x81, "measured custom EQ recognized");
+        List<QcyEqTelemetry.Band> customBands = QcyEqTelemetry.bands(custom, true);
+        ok(customBands.size() == 8, "custom EQ exposes all eight filters to GUI");
+        ok(customBands.get(1).type == 0xFF && customBands.get(7).type == 5,
+                "unknown custom EQ filter types visible verbatim");
+        for (QcyEqTelemetry.Band band : customBands)
+            ok(!band.editable, "custom EQ must remain read-only");
+        ok(!QcyEqTelemetry.masterEditable(custom, true), "custom master stays read-only");
         QcyProtocol.EqState otherPreset = state(12, 4, -1);
         ok(!QcyEqTelemetry.bands(otherPreset, true).get(0).editable,
                 "non-Default preset is not editable");
