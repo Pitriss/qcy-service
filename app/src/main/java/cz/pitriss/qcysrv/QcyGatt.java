@@ -26,6 +26,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -103,6 +104,10 @@ public final class QcyGatt {
     private final Map<Integer, Long> switchReadTimes = new HashMap<>();
     private QcyProtocol.EqState lastEqState;
     private byte[] lastEqRaw;
+    // GET_EQ is asynchronous: expose its read outcome independently of cached EQ data.
+    private String eqReadState = "idle";
+    private int eqReadSerial = -1;
+    private long eqReadToken, eqReadMs;
     private QcyProtocol.DeviceInfo lastDeviceInfo;
     private String deviceInfoState = "unknown";
     private static final String EQ_BACKUP_PREF = "eq-backups";
@@ -123,6 +128,10 @@ public final class QcyGatt {
     private Boolean eqSetChangeVerified;
     // v9: last switch transaction is observable via GET_STATUS, even when logcat is unavailable.
     private String switchWriteName, switchWriteState = "idle";
+    // Keep the initiating MAC and timestamp so later reads from another pair
+    // (or a cached read from before SET_SWITCH) cannot verify an old command.
+    private String switchWriteDeviceMac;
+    private long switchWriteIssuedMs;
     private Boolean switchWriteRequested, switchWriteVerified, switchWriteBleAccepted;
     private Integer switchWriteAckStatus, switchWriteReadbackRaw;
     private int switchWriteItem = -1, switchWriteSerial = -1, switchReadSerial = -1;
@@ -578,9 +587,15 @@ public final class QcyGatt {
         lastDeviceInfo = null;
         lastEqState = null;
         lastEqRaw = null;
+        eqReadSerial = -1;
+        ++eqReadToken;
+        eqReadState = "idle";
+        eqReadMs = 0;
         ++switchWriteToken;
         switchWriteName = null;
         switchWriteState = "idle";
+        switchWriteDeviceMac = null;
+        switchWriteIssuedMs = 0;
         switchWriteRequested = switchWriteVerified = switchWriteBleAccepted = null;
         switchWriteAckStatus = switchWriteReadbackRaw = null;
         switchWriteItem = switchWriteSerial = switchReadSerial = -1;
@@ -789,11 +804,33 @@ public final class QcyGatt {
 
     public void readEq() {
         if (!ready) {
+            eqReadState = "not_ready";
             Log.w(QcyApi.TAG, "GET_EQ skipped: A30 not connected/ready");
+            publish();
             return;
         }
+        if (eqReadSerial >= 0) {
+            Log.i(QcyApi.TAG, "GET_EQ already pending; not sending duplicate request");
+            return;
+        }
+        lastEqState = null;
+        lastEqRaw = null;
+        eqReadMs = 0;
+        eqReadState = "pending";
+        final int requestSerial = nextSerial();
+        eqReadSerial = requestSerial;
+        final long token = ++eqReadToken;
         Log.i(QcyApi.TAG, "GET_EQ: requesting item 0x22 (read only)");
-        queue(QcyProtocol.request(QcyProtocol.ITEM_EQ, true, nextSerial()));
+        publish();
+        queue(QcyProtocol.request(QcyProtocol.ITEM_EQ, true, requestSerial));
+        handler.postDelayed(() -> {
+            if (!stopped && token == eqReadToken && eqReadSerial == requestSerial
+                    && "pending".equals(eqReadState)) {
+                eqReadSerial = -1;
+                eqReadState = "timeout";
+                publish();
+            }
+        }, 6000);
     }
 
     private String eqBackupKey() {
@@ -1373,6 +1410,8 @@ public final class QcyGatt {
         final long token = ++switchWriteToken;
         switchReconnectChecks = 0;
         switchWriteName = name.toLowerCase(java.util.Locale.ROOT);
+        switchWriteDeviceMac = pairedClassicAddress;
+        switchWriteIssuedMs = System.currentTimeMillis();
         switchWriteRequested = enable;
         switchWriteVerified = null;
         switchWriteBleAccepted = null;
@@ -1526,6 +1565,11 @@ public final class QcyGatt {
                 }
             }
             if (!frame.command && frame.status != 0) {
+                if (frame.opcode == QcyProtocol.RCSP_CUSTOM && frame.serial == eqReadSerial) {
+                    eqReadState = "rcsp_error";
+                    eqReadSerial = -1;
+                    publish();
+                }
                 if (ancTargetActive() && (frame.serial == ancTargetReadSerial
                         || frame.serial == ancTargetVerifySerial
                         || frame.serial == ancTargetWriteSerial)) {
@@ -1550,7 +1594,14 @@ public final class QcyGatt {
                         switchReadSerial = -1;
                         publish();
                     }
+                    boolean eqRequestReply = !frame.command && item.id == QcyProtocol.ITEM_EQ
+                            && frame.serial == eqReadSerial;
                     acceptItem(item);
+                    if (eqRequestReply) {
+                        eqReadState = lastEqState == null ? "unsupported_layout" : "ready";
+                        eqReadSerial = -1;
+                        publish();
+                    }
                     if (!frame.command && item.id == QcyProtocol.ITEM_ANC)
                         ancTargetOnRead(frame.serial, item.value);
                     if (!frame.command && item.id == QcyProtocol.ITEM_EQ) {
@@ -1579,6 +1630,7 @@ public final class QcyGatt {
                 QcyProtocol.EqState eq = QcyProtocol.decodeEq(v);
                 lastEqState = eq;
                 lastEqRaw = eq == null ? null : Arrays.copyOf(v,v.length);
+                eqReadMs = eq == null ? 0 : System.currentTimeMillis();
                 if (eq == null) {
                     Log.w(QcyApi.TAG, "EQ_DECODE unsupported payload length=" + v.length);
                     publish();
@@ -1695,18 +1747,58 @@ public final class QcyGatt {
                     ? JSONObject.NULL : lastEqState.masterGainCentiDb / 100.0);
             o.put("eq_filter_count", lastEqState == null ? JSONObject.NULL : lastEqState.filters.size());
             o.put("eq_snapshot_sha256", lastEqRaw == null ? JSONObject.NULL : QcyProtocol.sha256Hex(lastEqRaw));
+            o.put("eq_read_state", eqReadState);
+            o.put("eq_read_ms", eqReadMs == 0 ? JSONObject.NULL : eqReadMs);
+            o.put("eq_payload_bytes", lastEqRaw == null ? JSONObject.NULL : lastEqRaw.length);
+            boolean eqWriteAllowed = eqWriteGuard();
+            o.put("eq_master_editable", QcyEqTelemetry.masterEditable(lastEqState, eqWriteAllowed));
+            java.util.List<QcyEqTelemetry.Band> bands = QcyEqTelemetry.bands(lastEqState, eqWriteAllowed);
+            if (bands == null) {
+                o.put("eq_filters", JSONObject.NULL);
+            } else {
+                JSONArray eqFilters = new JSONArray();
+                for (QcyEqTelemetry.Band band : bands) {
+                    JSONObject f = new JSONObject();
+                    f.put("index", band.index);
+                    f.put("frequency_hz", band.frequencyHz);
+                    f.put("gain_centi_db", band.gainCentiDb);
+                    f.put("gain_db", band.gainDb());
+                    f.put("q_hundredths", band.qHundredths);
+                    f.put("q", band.q());
+                    f.put("type", band.type);
+                    f.put("editable", band.editable);
+                    eqFilters.put(f);
+                }
+                o.put("eq_filters", eqFilters);
+            }
             o.put("ai_off_state", aiOffState);
             o.put("ai_off_anc_verified", aiOffAncVerified == null ? JSONObject.NULL : aiOffAncVerified);
             o.put("ai_off_dynamic_eq_verified", aiOffDynamicEqVerified == null ? JSONObject.NULL : aiOffDynamicEqVerified);
             o.put("ai_off_anc_written", aiOffAncWritten);
             o.put("ai_off_dynamic_eq_written", aiOffDynamicEqWritten);
             o.put("switch_set_name", switchWriteName == null ? JSONObject.NULL : switchWriteName);
+            o.put("switch_set_device_mac", switchWriteDeviceMac == null
+                    ? JSONObject.NULL : switchWriteDeviceMac);
             o.put("switch_set_requested", switchWriteRequested == null ? JSONObject.NULL : switchWriteRequested);
             o.put("switch_set_state", switchWriteState);
             o.put("switch_set_ble_accepted", switchWriteBleAccepted == null ? JSONObject.NULL : switchWriteBleAccepted);
             o.put("switch_set_ack_status", switchWriteAckStatus == null ? JSONObject.NULL : switchWriteAckStatus);
             o.put("switch_set_readback_raw", switchWriteReadbackRaw == null ? JSONObject.NULL : switchWriteReadbackRaw);
             o.put("switch_set_verified", switchWriteVerified == null ? JSONObject.NULL : switchWriteVerified);
+            // A later telemetry read can establish the *current* value, not prove
+            // that a timed-out SET_SWITCH write caused that value.
+            Boolean currentSwitch = switches.get(switchWriteItem);
+            Long currentSwitchReadMs = switchReadTimes.get(switchWriteItem);
+            boolean hasObservation = QcyEqTelemetry.hasCurrentSwitchObservation(
+                    switchWriteDeviceMac, pairedClassicAddress, currentSwitch,
+                    currentSwitchReadMs, switchWriteIssuedMs);
+            o.put("switch_set_current_value", hasObservation ? currentSwitch : JSONObject.NULL);
+            o.put("switch_set_current_read_ms", hasObservation ? currentSwitchReadMs : JSONObject.NULL);
+            Boolean observedMatches = QcyEqTelemetry.observedSwitchMatches(
+                    switchWriteDeviceMac, pairedClassicAddress, switchWriteRequested,
+                    currentSwitch, currentSwitchReadMs, switchWriteIssuedMs);
+            o.put("switch_set_current_matches_requested", observedMatches == null
+                    ? JSONObject.NULL : observedMatches);
             o.put("switch_set_reconnect_checks", switchReconnectChecks);
             o.put("eq_set_state", eqSetState);
             o.put("eq_set_change_verified", eqSetChangeVerified == null ? JSONObject.NULL : eqSetChangeVerified);
@@ -1766,6 +1858,10 @@ public final class QcyGatt {
         ++switchWriteToken;
         if (eqProbeBusy()) eqProbeState = "interrupted";
         if (eqSetBusy()) eqSetState = "interrupted";
+        eqReadState = eqReadSerial >= 0 ? "interrupted" : "not_ready";
+        eqReadSerial = -1;
+        ++eqReadToken;
+        eqReadMs = 0;
         eqSetReadSerial = -1;
         ++eqSetToken;
         eqProbeReadSerial = -1;
@@ -1824,6 +1920,10 @@ public final class QcyGatt {
         batteryReadMs = 0;
         if (eqProbeBusy()) eqProbeState = "interrupted";
         if (eqSetBusy()) eqSetState = "interrupted";
+        eqReadState = eqReadSerial >= 0 ? "interrupted" : "not_ready";
+        eqReadSerial = -1;
+        ++eqReadToken;
+        eqReadMs = 0;
         eqSetReadSerial = -1;
         ++eqSetToken;
         eqProbeReadSerial = -1;

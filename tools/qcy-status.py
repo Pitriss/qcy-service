@@ -166,12 +166,21 @@ def render(status):
     switch_name = status.get('switch_set_name')
     if switch_name:
         row('Přepínač', switch_name)
+        if status.get('switch_set_device_mac'):
+            row('Sada příkazu', status['switch_set_device_mac'])
         row('Požadovaná hodnota', state(status.get('switch_set_requested')))
         row('Výsledek', write_result(status.get('switch_set_state')))
         row('Zápis přijat Androidem', value(status.get('switch_set_ble_accepted'), '-'))
         row('RCSP ACK', value(status.get('switch_set_ack_status'), '-'))
         row('Ověření', value(status.get('switch_set_verified'), '-'))
         row('Přečtená hodnota', value(status.get('switch_set_readback_raw'), '-'))
+        current = status.get('switch_set_current_value')
+        if current is not None:
+            row('Později zjištěno', state(current) +
+                f" (čteno {time_string(status.get('switch_set_current_read_ms'))})")
+            row('Shoda s požadavkem', value(status.get('switch_set_current_matches_requested'), '-'))
+            if status.get('switch_set_state') in ('read_timeout', 'read_timeout_after_reconnect'):
+                row('Poznámka', 'pozdější stav není důkaz úspěchu původního zápisu')
         if status.get('switch_set_reconnect_checks'):
             row('Čtení po reconnectu', str(status['switch_set_reconnect_checks']))
     else:
@@ -190,6 +199,12 @@ def render(status):
     else:
         row('EQ preset', value(eq_index, 'nenačten'))
     row('EQ filtry', value(status.get('eq_filter_count'), 'nenačteny'))
+    if status.get('eq_read_state') is not None:
+        row('Načtení EQ', value(status.get('eq_read_state'), '-'))
+        row('EQ čteno', time_string(status.get('eq_read_ms')))
+        row('Pásma v JSON', value(len(status['eq_filters'])
+                                if isinstance(status.get('eq_filters'), list) else None, '-'))
+        row('Master editovatelný', value(status.get('eq_master_editable'), '-'))
     row('Záloha EQ', value(status.get('eq_backup_available')))
     row('Úprava EQ', value(status.get('eq_set_state'), '-'))
     row('EQ probe', value(status.get('eq_probe_state'), '-'))
