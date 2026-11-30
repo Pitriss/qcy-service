@@ -45,6 +45,32 @@ public final class EqCopySelfTest {
                 plan.candidateSha256, candidate, dst), "restore slot");
         reject(() -> QcyEqCopy.verifyRestore(right, right, 130,
                 dstSha, candidate, dst), "restore stale hash");
+        QcyEqCopy.verifyApply(plan, right, right, dstSha, plan.candidateSha256, dst, dst);
+        reject(() -> QcyEqCopy.verifyApply(plan, right, left, dstSha,
+                plan.candidateSha256, dst, dst), "apply wrong live MAC");
+        reject(() -> QcyEqCopy.verifyApply(plan, right, right, srcSha,
+                plan.candidateSha256, dst, dst), "apply wrong approved original hash");
+        reject(() -> QcyEqCopy.verifyApply(plan, right, right, dstSha,
+                dstSha, dst, dst), "apply wrong candidate hash");
+        reject(() -> QcyEqCopy.verifyApply(plan, right, right, dstSha,
+                plan.candidateSha256, candidate, dst), "apply stale live baseline");
+        reject(() -> QcyEqCopy.verifyApply(plan, right, right, dstSha,
+                plan.candidateSha256, dst, src), "apply wrong backup");
+        QcyEqCopy.verifyManualRestore(right, right, 130, plan.candidateSha256,
+                dstSha, candidate, dst);
+        reject(() -> QcyEqCopy.verifyManualRestore(right, right, 130, dstSha,
+                dstSha, candidate, dst), "restore stale live hash");
+        reject(() -> QcyEqCopy.verifyManualRestore(right, right, 130, plan.candidateSha256,
+                srcSha, candidate, dst), "restore wrong backup hash");
+        reject(() -> QcyEqCopy.verifyManualRestore(right, left, 130, plan.candidateSha256,
+                dstSha, candidate, dst), "restore wrong target MAC");
+        byte[] wrongType = Arrays.copyOf(candidate, candidate.length);
+        wrongType[16] = 2;
+        reject(() -> QcyEqCopy.verifyAutomaticRollback(right, right,
+                wrongType, dst), "rollback wrong filter type");
+        QcyEqCopy.verifyAutomaticRollback(right, right, candidate, dst);
+        reject(() -> QcyEqCopy.verifyAutomaticRollback(right, left, candidate, dst),
+                "rollback wrong live MAC");
         System.out.println("EQ COPY 59-BYTE POLICY SELFTEST OK");
     }
 }

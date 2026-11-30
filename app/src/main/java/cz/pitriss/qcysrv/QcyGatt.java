@@ -126,6 +126,15 @@ public final class QcyGatt {
     private int eqCopyReadSerial = -1;
     private long eqCopyToken;
     private QcyEqCopy.Plan eqCopyPlan;
+    // Phase 2: one-shot explicitly approved 59-byte copy or backup restore.
+    private String eqCopyTxState = "idle", eqCopyTxError;
+    private String eqCopyTxTargetMac, eqCopyTxExpectedHash, eqCopyTxCandidateHash;
+    private String eqCopyTxBackupHashExpected, eqCopyTxReadbackHash;
+    private int eqCopyTxPreset = -1, eqCopyTxReadSerial = -1, eqCopyTxWriteSerial = -1;
+    private long eqCopyTxToken;
+    private byte[] eqCopyTxOriginal, eqCopyTxDesired, eqCopyTxPendingPacket;
+    private Boolean eqCopyTxVerified, eqCopyTxBleAccepted;
+    private Integer eqCopyTxAckStatus;
     private QcyProtocol.DeviceInfo lastDeviceInfo;
     private String deviceInfoState = "unknown";
     private static final String EQ_BACKUP_PREF = "eq-backups";
@@ -612,6 +621,7 @@ public final class QcyGatt {
         invalidateEqCapacity(false);
         eqChannels.reset(false);
         invalidateEqCopy(false);
+        eqCopyTxInterrupt(false);
         ++switchWriteToken;
         switchWriteName = null;
         switchWriteState = "idle";
@@ -834,8 +844,8 @@ public final class QcyGatt {
             Log.i(QcyApi.TAG, "GET_EQ already pending; not sending duplicate request");
             return;
         }
-        if (eqChannels.busy() || eqCopyReadSerial >= 0) {
-            Log.i(QcyApi.TAG, "GET_EQ delayed: another read-only EQ operation pending");
+        if (eqChannels.busy() || eqCopyReadSerial >= 0 || copyTransferActive()) {
+            Log.i(QcyApi.TAG, "GET_EQ delayed: an EQ copy transaction is pending");
             return;
         }
         lastEqState = null;
@@ -877,7 +887,7 @@ public final class QcyGatt {
             return;
         }
         if (eqReadSerial >= 0 || eqChannels.busy() || eqCopyReadSerial >= 0
-                || eqSetBusy() || eqProbeBusy() || ancTargetActive()) {
+                || copyTransferActive() || eqSetBusy() || eqProbeBusy() || ancTargetActive()) {
             eqCapacityState = "busy";
             publish();
             return;
@@ -911,7 +921,8 @@ public final class QcyGatt {
             return;
         }
         if (eqChannels.busy() || eqCapacitySerial >= 0 || eqReadSerial >= 0
-                || eqCopyReadSerial >= 0 || eqSetBusy() || eqProbeBusy() || ancTargetActive()) {
+                || eqCopyReadSerial >= 0 || copyTransferActive()
+                || eqSetBusy() || eqProbeBusy() || ancTargetActive()) {
             slot.state = "busy";
             publish();
             return;
@@ -974,8 +985,9 @@ public final class QcyGatt {
             return;
         }
         if (eqReadSerial >= 0 || eqCapacitySerial >= 0 || eqChannels.busy()
+                || copyTransferActive() || !toWrite.isEmpty() || switchBusy() || aiOffPhase != AI_IDLE
                 || eqProbeBusy() || eqSetBusy() || ancTargetActive()) {
-            eqCopyReject("busy", "another EQ or ANC operation is pending");
+            eqCopyReject("busy", "another EQ, switch or ANC operation is pending");
             return;
         }
         eqCopyPlan = null;
@@ -1065,6 +1077,285 @@ public final class QcyGatt {
         Log.i(QcyApi.TAG, "EQ_COPY_PREPARE compatible; target backup persisted; candidate_sha256="
                 + plan.candidateSha256 + "; NO EQ WRITE API EXISTS");
         publish();
+    }
+
+    /** Own the EQ write lane until all readback/rollback decisions are finished. */
+    public boolean copyTransferActive() {
+        switch (eqCopyTxState) {
+            case "checking_apply": case "copy_queued": case "verifying_copy":
+            case "rollback_queued": case "verifying_rollback":
+            case "checking_restore": case "restore_queued": case "verifying_restore":
+                return true;
+            default: return false;
+        }
+    }
+
+    private boolean eqCopyTxGuard() {
+        return eqWriteGuard() && pairedClassicAddress != null && eqCopyTxTargetMac != null
+                && pairedClassicAddress.equalsIgnoreCase(eqCopyTxTargetMac);
+    }
+
+    /** Invalidate pending callbacks and packets, but never erase the immutable backup. */
+    private void eqCopyTxInterrupt(boolean disconnect) {
+        if (copyTransferActive()) {
+            eqCopyTxState = "interrupted";
+            eqCopyTxError = "BLE disconnected or service stopped; result unknown; manual recovery only";
+            eqCopyTxVerified = null;
+        } else if ("idle".equals(eqCopyTxState)) {
+            eqCopyTxState = disconnect ? "not_ready" : "idle";
+        }
+        if (eqCopyTxPendingPacket != null) toWrite.remove(eqCopyTxPendingPacket);
+        eqCopyTxPendingPacket = null;
+        eqCopyTxReadSerial = -1;
+        eqCopyTxWriteSerial = -1;
+        ++eqCopyTxToken;
+    }
+
+    private void eqCopyTxFail(String state, String error) {
+        eqCopyTxState = state;
+        eqCopyTxError = error;
+        eqCopyTxReadSerial = -1;
+        eqCopyTxWriteSerial = -1;
+        ++eqCopyTxToken;
+        if (eqCopyTxPendingPacket != null) toWrite.remove(eqCopyTxPendingPacket);
+        eqCopyTxPendingPacket = null;
+        Log.w(QcyApi.TAG, "EQ_COPY " + state + ": " + error);
+        publish();
+    }
+
+    /** Load the original target bytes saved by the read-only prepare stage. */
+    private byte[] eqCopyStoredOriginal(int preset) {
+        String key = eqCopyBackupKey(preset);
+        if (key == null) throw new IllegalArgumentException("target/firmware identity unavailable");
+        android.content.SharedPreferences prefs = context.getSharedPreferences(EQ_COPY_BACKUP_PREF, Context.MODE_PRIVATE);
+        if (!prefs.contains(key)) throw new IllegalArgumentException("no saved custom EQ backup for target/preset");
+        try {
+            byte[] raw = QcyProtocol.fromHex(prefs.getString(key, ""));
+            QcyEqCopy.requireCustom59(raw);
+            if (QcyProtocol.u(raw[0]) != preset) throw new IllegalArgumentException("backup preset differs");
+            return raw;
+        } catch (ClassCastException ex) { throw new IllegalArgumentException("invalid saved custom EQ backup"); }
+    }
+
+    /** Requires a prepared plan from this connection, exact hashes and a second user action. */
+    public void applyPreparedEqCopy(String targetMac, String targetHash, String candidateHash) {
+        if (copyTransferActive()) {
+            Log.w(QcyApi.TAG, "EQ_COPY_APPLY duplicate rejected; active transaction preserved");
+            return;
+        }
+        if (eqCopyReadSerial >= 0 || eqReadSerial >= 0
+                || eqCapacitySerial >= 0 || eqChannels.busy() || eqProbeBusy() || eqSetBusy()
+                || !toWrite.isEmpty() || switchBusy() || aiOffPhase != AI_IDLE || ancTargetActive()) {
+            eqCopyTxFail("busy", "another transaction is active; no write performed");
+            return;
+        }
+        if (!"prepared".equals(eqCopyState) || eqCopyPlan == null || !eqWriteGuard()) {
+            eqCopyTxFail("not_prepared", "prepare on this connected target first; no write performed");
+            return;
+        }
+        try {
+            String target = QcyEqCopy.mac(targetMac);
+            if (!target.equals(eqCopyPlan.targetMac) || pairedClassicAddress == null
+                    || !target.equalsIgnoreCase(pairedClassicAddress))
+                throw new IllegalArgumentException("wrong bonded target device");
+            if (!QcyEqCopy.sha(targetHash).equals(eqCopyPlan.targetSha256)
+                    || !QcyEqCopy.sha(candidateHash).equals(eqCopyPlan.candidateSha256))
+                throw new IllegalArgumentException("target/candidate approval hashes differ from prepared plan");
+            byte[] backup = eqCopyStoredOriginal(eqCopyPlan.targetPreset);
+            if (!Arrays.equals(backup, eqCopyPlan.target()))
+                throw new IllegalArgumentException("immutable saved backup differs from prepared target");
+            eqCopyTxOriginal = backup;
+            eqCopyTxDesired = eqCopyPlan.candidate();
+            eqCopyTxTargetMac = target;
+            eqCopyTxExpectedHash = QcyEqCopy.sha(targetHash);
+            eqCopyTxCandidateHash = QcyEqCopy.sha(candidateHash);
+            eqCopyTxPreset = eqCopyPlan.targetPreset;
+        } catch (IllegalArgumentException ex) {
+            eqCopyTxFail("rejected", ex.getMessage() + "; no write performed");
+            return;
+        }
+        eqCopyTxVerified = null;
+        eqCopyTxBleAccepted = null;
+        eqCopyTxAckStatus = null;
+        eqCopyTxReadbackHash = null;
+        eqCopyTxError = null;
+        // Consume the prepared plan: applying twice requires a new successful prepare.
+        eqCopyState = "consumed";
+        eqCopyTxRead("checking_apply");
+    }
+
+    /** Recovery works after reconnect/restart; source data is not needed. */
+    public void restoreCustomEqCopy(String targetMac, int preset, String currentHash, String backupHash) {
+        if (copyTransferActive()) {
+            Log.w(QcyApi.TAG, "EQ_COPY_RESTORE duplicate rejected; active transaction preserved");
+            return;
+        }
+        if (eqCopyReadSerial >= 0 || eqReadSerial >= 0
+                || eqCapacitySerial >= 0 || eqChannels.busy() || eqProbeBusy() || eqSetBusy()
+                || !toWrite.isEmpty() || switchBusy() || aiOffPhase != AI_IDLE || ancTargetActive()) {
+            eqCopyTxFail("busy", "another transaction is active; no restore performed");
+            return;
+        }
+        if (!eqWriteGuard()) {
+            eqCopyTxFail("not_ready", "target firmware, identity or BLE MTU not verified");
+            return;
+        }
+        try {
+            String target = QcyEqCopy.mac(targetMac);
+            if (pairedClassicAddress == null || !target.equalsIgnoreCase(pairedClassicAddress))
+                throw new IllegalArgumentException("wrong bonded target device");
+            if (preset < 0x81 || preset > 0xFE) throw new IllegalArgumentException("preset must be 129..254");
+            eqCopyTxTargetMac = target;
+            eqCopyTxPreset = preset;
+            eqCopyTxExpectedHash = QcyEqCopy.sha(currentHash);
+            eqCopyTxBackupHashExpected = QcyEqCopy.sha(backupHash);
+            byte[] backup = eqCopyStoredOriginal(preset);
+            if (!QcyProtocol.sha256Hex(backup).equals(eqCopyTxBackupHashExpected))
+                throw new IllegalArgumentException("saved backup checksum differs from explicit approval");
+            eqCopyTxDesired = backup;
+            eqCopyTxOriginal = null;
+        } catch (IllegalArgumentException ex) {
+            eqCopyTxFail("restore_rejected", ex.getMessage() + "; no write performed");
+            return;
+        }
+        eqCopyTxVerified = null;
+        eqCopyTxBleAccepted = null;
+        eqCopyTxAckStatus = null;
+        eqCopyTxReadbackHash = null;
+        eqCopyTxError = null;
+        eqCopyTxRead("checking_restore");
+    }
+
+    private void eqCopyTxRead(String phase) {
+        if (!eqCopyTxGuard()) {
+            eqCopyTxFail("guard_changed", "MAC/firmware/MTU changed; no further writes");
+            return;
+        }
+        eqCopyTxState = phase;
+        eqCopyTxReadSerial = nextSerial();
+        final int requestSerial = eqCopyTxReadSerial;
+        final long token = ++eqCopyTxToken;
+        queue(QcyProtocol.request(QcyProtocol.ITEM_EQ, true, requestSerial));
+        publish();
+        handler.postDelayed(() -> {
+            if (stopped || !ready || token != eqCopyTxToken || eqCopyTxReadSerial != requestSerial
+                    || !phase.equals(eqCopyTxState)) return;
+            String state = phase.startsWith("checking") ? "baseline_timeout"
+                    : phase.equals("verifying_rollback") ? "rollback_unverified"
+                    : phase.equals("verifying_restore") ? "restore_unverified" : "copy_unverified";
+            eqCopyTxFail(state, "no matching EQ readback; never blindly retry or rollback");
+        }, 6000);
+    }
+
+    private void eqCopyTxSend(String phase, byte[] raw) {
+        if (!eqCopyTxGuard()) {
+            eqCopyTxFail("guard_changed", "MAC/firmware/MTU changed; write not sent");
+            return;
+        }
+        try {
+            QcyEqCopy.requireCustom59(raw);
+            if (QcyProtocol.u(raw[0]) != eqCopyTxPreset)
+                throw new IllegalArgumentException("unexpected custom preset slot");
+        } catch (IllegalArgumentException ex) {
+            eqCopyTxFail("write_rejected", ex.getMessage());
+            return;
+        }
+        eqCopyTxState = phase;
+        eqCopyTxBleAccepted = false;
+        eqCopyTxAckStatus = null;
+        eqCopyTxWriteSerial = nextSerial();
+        byte[] packet = QcyProtocol.eqWritePreview(QcyProtocol.decodeEq(raw), true, eqCopyTxWriteSerial);
+        eqCopyTxPendingPacket = packet;
+        final long token = ++eqCopyTxToken;
+        queue(packet);
+        publish();
+        // The global writer may retry a busy GATT call. Remove a still-queued
+        // packet on deadline so an old write cannot execute minutes later.
+        handler.postDelayed(() -> {
+            if (stopped || token != eqCopyTxToken || !phase.equals(eqCopyTxState)
+                    || eqCopyTxPendingPacket != packet) return;
+            toWrite.remove(packet);
+            eqCopyTxPendingPacket = null;
+            eqCopyTxFail("tx_not_accepted", "Android never accepted EQ GATT write; no automatic retry");
+        }, 5000);
+    }
+
+    /** Called only after Android's GATT API accepted the exact queued packet. */
+    private void eqCopyTxOnGattAccepted(byte[] packet) {
+        if (packet == null || packet != eqCopyTxPendingPacket || !copyTransferActive()) return;
+        final String phase = eqCopyTxState;
+        eqCopyTxPendingPacket = null;
+        eqCopyTxBleAccepted = true;
+        final long token = ++eqCopyTxToken;
+        publish();
+        handler.postDelayed(() -> {
+            if (stopped || !ready || token != eqCopyTxToken || !phase.equals(eqCopyTxState)) return;
+            String verifyPhase = phase.equals("copy_queued") ? "verifying_copy"
+                    : phase.equals("rollback_queued") ? "verifying_rollback" : "verifying_restore";
+            eqCopyTxRead(verifyPhase);
+        }, 1500);
+    }
+
+    private void eqCopyTxOnRead(int serialNumber, byte[] raw) {
+        if (raw == null || !ready || serialNumber != eqCopyTxReadSerial) return;
+        final String phase = eqCopyTxState;
+        eqCopyTxReadSerial = -1;
+        ++eqCopyTxToken;
+        if (!eqCopyTxGuard()) {
+            eqCopyTxFail("guard_changed", "wrong target or firmware during EQ read");
+            return;
+        }
+        eqCopyTxReadbackHash = QcyProtocol.sha256Hex(raw);
+        try {
+            if ("checking_apply".equals(phase)) {
+                byte[] saved = eqCopyStoredOriginal(eqCopyTxPreset);
+                QcyEqCopy.verifyApply(eqCopyPlan, eqCopyTxTargetMac, pairedClassicAddress,
+                        eqCopyTxExpectedHash, eqCopyTxCandidateHash, raw, saved);
+                eqCopyTxSend("copy_queued", eqCopyTxDesired);
+            } else if ("checking_restore".equals(phase)) {
+                byte[] saved = eqCopyStoredOriginal(eqCopyTxPreset);
+                QcyEqCopy.verifyManualRestore(eqCopyTxTargetMac, pairedClassicAddress,
+                        eqCopyTxPreset, eqCopyTxExpectedHash, eqCopyTxBackupHashExpected, raw, saved);
+                if (Arrays.equals(raw, saved)) {
+                    eqCopyTxState = "already_restored";
+                    eqCopyTxVerified = true;
+                    publish();
+                } else {
+                    eqCopyTxSend("restore_queued", saved);
+                }
+            } else if ("verifying_copy".equals(phase)) {
+                if (Arrays.equals(raw, eqCopyTxDesired)) {
+                    eqCopyTxState = "applied";
+                    eqCopyTxVerified = true;
+                    publish();
+                } else if (Arrays.equals(raw, eqCopyTxOriginal)) {
+                    eqCopyTxState = "not_applied";
+                    eqCopyTxVerified = false;
+                    publish();
+                } else {
+                    // A readback mismatch may be a partial change. Roll back once,
+                    // but only with proven matching slot, types and target MAC.
+                    QcyEqCopy.verifyAutomaticRollback(eqCopyTxTargetMac, pairedClassicAddress,
+                            raw, eqCopyTxOriginal);
+                    eqCopyTxVerified = false;
+                    eqCopyTxSend("rollback_queued", eqCopyTxOriginal);
+                }
+            } else if ("verifying_rollback".equals(phase)) {
+                eqCopyTxVerified = Arrays.equals(raw, eqCopyTxOriginal);
+                eqCopyTxState = eqCopyTxVerified ? "rolled_back" : "rollback_unverified";
+                if (!eqCopyTxVerified) eqCopyTxError = "rollback readback mismatch; saved backup retained";
+                publish();
+            } else if ("verifying_restore".equals(phase)) {
+                eqCopyTxVerified = Arrays.equals(raw, eqCopyTxDesired);
+                eqCopyTxState = eqCopyTxVerified ? "restored" : "restore_unverified";
+                if (!eqCopyTxVerified) eqCopyTxError = "restore readback mismatch; saved backup retained";
+                publish();
+            }
+        } catch (IllegalArgumentException ex) {
+            String state = "checking_apply".equals(phase) ? "baseline_mismatch"
+                    : "checking_restore".equals(phase) ? "restore_rejected" : "copy_unverified";
+            eqCopyTxFail(state, ex.getMessage() + "; no further writes");
+        }
     }
 
     private String eqBackupKey() {
@@ -1745,6 +2036,7 @@ public final class QcyGatt {
                 publish();
             }
             Log.d(QcyApi.TAG, "TX " + QcyProtocol.hex(packet));
+            eqCopyTxOnGattAccepted(packet);
         } catch (SecurityException ex) {
             failure("BLE write permission: " + ex.getMessage());
             return;
@@ -1787,6 +2079,10 @@ public final class QcyGatt {
                 continue;
             }
             if (!frame.command && frame.opcode == QcyProtocol.RCSP_CUSTOM) {
+                if (eqCopyTxWriteSerial >= 0 && frame.serial == eqCopyTxWriteSerial) {
+                    eqCopyTxAckStatus = frame.status; // Observed ACK, not proof of EQ application.
+                    publish();
+                }
                 if (frame.serial == switchWriteSerial && switchWriteItem >= 0) {
                     switchWriteAckStatus = frame.status; // May be null when device sends no write ACK.
                     publish();
@@ -1817,6 +2113,15 @@ public final class QcyGatt {
                     Log.w(QcyApi.TAG, "EQ_CHANNEL rcsp_error serial=" + frame.serial
                             + " status=" + frame.status);
                     publish();
+                }
+                if (frame.opcode == QcyProtocol.RCSP_CUSTOM && frame.serial == eqCopyTxReadSerial
+                        && eqCopyTxReadSerial >= 0) {
+                    String copyPhase = eqCopyTxState;
+                    String copyError = copyPhase.startsWith("checking") ? "read_error"
+                            : copyPhase.equals("verifying_rollback") ? "rollback_unverified"
+                            : copyPhase.equals("verifying_restore") ? "restore_unverified"
+                            : "copy_unverified";
+                    eqCopyTxFail(copyError, "EQ GET returned RCSP status " + frame.status);
                 }
                 if (frame.opcode == QcyProtocol.RCSP_CUSTOM && frame.serial == eqCopyReadSerial) {
                     eqCopyReadSerial = -1;
@@ -1879,6 +2184,7 @@ public final class QcyGatt {
                         eqProbeOnRead(frame.serial,item.value);
                         eqSetOnRead(frame.serial,item.value);
                         eqCopyOnRead(frame.serial,item.value);
+                        eqCopyTxOnRead(frame.serial,item.value);
                     }
                 }
             } else if (frame.opcode == QcyProtocol.RCSP_ADV_GET || frame.opcode == 0xc2) {
@@ -2060,7 +2366,21 @@ public final class QcyGatt {
             o.put("eq_copy_candidate_sha256", eqCopyPlan == null
                     ? JSONObject.NULL : eqCopyPlan.candidateSha256);
             o.put("eq_copy_backup_sha256", eqCopyBackupHash == null ? JSONObject.NULL : eqCopyBackupHash);
-            o.put("eq_copy_write_enabled", false);
+            o.put("eq_copy_write_enabled", "prepared".equals(eqCopyState) && eqCopyPlan != null
+                    && !copyTransferActive() && eqReadSerial < 0 && eqCapacitySerial < 0
+                    && !eqProbeBusy() && !eqSetBusy() && !switchBusy()
+                    && aiOffPhase == AI_IDLE && !ancTargetActive()
+                    && toWrite.isEmpty() && eqWriteGuard());
+            o.put("eq_copy_tx_state", eqCopyTxState);
+            o.put("eq_copy_tx_error", eqCopyTxError == null ? JSONObject.NULL : eqCopyTxError);
+            o.put("eq_copy_tx_target_mac", eqCopyTxTargetMac == null ? JSONObject.NULL : eqCopyTxTargetMac);
+            o.put("eq_copy_tx_verified", eqCopyTxVerified == null ? JSONObject.NULL : eqCopyTxVerified);
+            o.put("eq_copy_tx_ble_accepted", eqCopyTxBleAccepted == null
+                    ? JSONObject.NULL : eqCopyTxBleAccepted);
+            o.put("eq_copy_tx_ack_status", eqCopyTxAckStatus == null
+                    ? JSONObject.NULL : eqCopyTxAckStatus);
+            o.put("eq_copy_tx_readback_sha256", eqCopyTxReadbackHash == null
+                    ? JSONObject.NULL : eqCopyTxReadbackHash);
             boolean eqWriteAllowed = eqWriteGuard();
             o.put("eq_master_editable", QcyEqTelemetry.masterEditable(lastEqState, eqWriteAllowed));
             java.util.List<QcyEqTelemetry.Band> bands = QcyEqTelemetry.bands(lastEqState, eqWriteAllowed);
@@ -2176,6 +2496,7 @@ public final class QcyGatt {
         invalidateEqCapacity(true);
         eqChannels.reset(true);
         invalidateEqCopy(true);
+        eqCopyTxInterrupt(true);
         eqSetReadSerial = -1;
         ++eqSetToken;
         eqProbeReadSerial = -1;
@@ -2241,6 +2562,7 @@ public final class QcyGatt {
         invalidateEqCapacity(true);
         eqChannels.reset(true);
         invalidateEqCopy(true);
+        eqCopyTxInterrupt(true);
         eqSetReadSerial = -1;
         ++eqSetToken;
         eqProbeReadSerial = -1;

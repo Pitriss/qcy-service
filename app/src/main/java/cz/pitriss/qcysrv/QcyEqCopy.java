@@ -92,6 +92,53 @@ public final class QcyEqCopy {
         return new Plan(src, dst, sha(expectedSourceSha256), dstSha, freshTarget, candidate);
     }
 
+    /** Re-check the prepared plan against a new live read and the immutable saved backup. */
+    public static void verifyApply(Plan plan, String targetMac, String liveMac,
+            String expectedTargetHash, String expectedCandidateHash,
+            byte[] current, byte[] backup) {
+        if (plan == null) throw new IllegalArgumentException("no prepared EQ copy plan");
+        if (!plan.targetMac.equals(mac(targetMac)) || !plan.targetMac.equals(mac(liveMac)))
+            throw new IllegalArgumentException("EQ copy target MAC differs from prepared target");
+        requireCustom59(current);
+        requireCustom59(backup);
+        if (!Arrays.equals(current, plan.target()) || !Arrays.equals(backup, plan.target()))
+            throw new IllegalArgumentException("fresh EQ or immutable backup differs from prepared target");
+        if (!sha(expectedTargetHash).equals(plan.targetSha256)
+                || !sha(expectedCandidateHash).equals(plan.candidateSha256))
+            throw new IllegalArgumentException("approved target/candidate hash mismatch");
+    }
+
+    /** Strict guard for user-requested restore (works across service restarts). */
+    public static void verifyManualRestore(String targetMac, String liveMac, int preset,
+            String expectedCurrentHash, String expectedBackupHash,
+            byte[] current, byte[] backup) {
+        if (!mac(targetMac).equals(mac(liveMac)))
+            throw new IllegalArgumentException("restore target MAC mismatch");
+        requireCustom59(current);
+        requireCustom59(backup);
+        if (preset < 0x81 || preset > 0xFE || QcyProtocol.u(current[0]) != preset
+                || QcyProtocol.u(backup[0]) != preset)
+            throw new IllegalArgumentException("restore preset slot mismatch");
+        if (!QcyProtocol.sha256Hex(current).equals(sha(expectedCurrentHash))
+                || !QcyProtocol.sha256Hex(backup).equals(sha(expectedBackupHash)))
+            throw new IllegalArgumentException("restore current or backup hash mismatch");
+        for (int i = 0; i < 8; ++i) {
+            int typeOffset = 3 + i * 7 + 6;
+            if (current[typeOffset] != backup[typeOffset])
+                throw new IllegalArgumentException("restore type mismatch at band " + (i + 1));
+        }
+    }
+
+    /** Rollback is safe only while still on the same target, custom slot, and filter layout. */
+    public static void verifyAutomaticRollback(String targetMac, String liveMac,
+            byte[] observed, byte[] backup) {
+        requireCustom59(observed);
+        requireCustom59(backup);
+        verifyManualRestore(targetMac, liveMac, QcyProtocol.u(backup[0]),
+                QcyProtocol.sha256Hex(observed), QcyProtocol.sha256Hex(backup),
+                observed, backup);
+    }
+
     public static byte[] decodeSavedBackup(String hex, String expectedSha256) {
         byte[] backup = QcyProtocol.fromHex(hex);
         requireCustom59(backup);

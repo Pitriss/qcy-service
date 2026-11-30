@@ -73,6 +73,12 @@ public final class QcyService extends Service {
 
     private void handle(Intent intent) {
         String action = intent == null ? QcyApi.START : intent.getAction();
+        // Serialize the entire BLE EQ copy write/verification/rollback transaction.
+        // GET_STATUS is answered by CommandReceiver without invoking this handler.
+        if (connection.copyTransferActive()) {
+            QcyApi.error(this, "EQ copy transaction active; other service commands are temporarily blocked");
+            return;
+        }
         if (action == null || QcyApi.START.equals(action)) connection.start();
         else if (QcyApi.REFRESH.equals(action)) connection.refresh();
         else if (QcyApi.GET_EQ.equals(action)) connection.readEq();
@@ -92,6 +98,28 @@ public final class QcyService extends Service {
                 } catch (ClassCastException ex) {
                     QcyApi.error(this, "EQ_COPY_PREPARE extras must all be strings");
                 }
+            }
+        }
+        else if (QcyApi.EQ_COPY_APPLY.equals(action)) {
+            if (intent == null || !intent.hasExtra("target_mac")
+                    || !intent.hasExtra("target_sha256") || !intent.hasExtra("candidate_sha256")) {
+                QcyApi.error(this, "EQ_COPY_APPLY requires target_mac, target_sha256, candidate_sha256");
+            } else {
+                try {
+                    connection.applyPreparedEqCopy(intent.getStringExtra("target_mac"),
+                            intent.getStringExtra("target_sha256"), intent.getStringExtra("candidate_sha256"));
+                } catch (ClassCastException ex) { QcyApi.error(this, "EQ_COPY_APPLY extras must be strings"); }
+            }
+        } else if (QcyApi.EQ_COPY_RESTORE.equals(action)) {
+            if (intent == null || !intent.hasExtra("target_mac") || !intent.hasExtra("preset")
+                    || !intent.hasExtra("current_sha256") || !intent.hasExtra("backup_sha256")) {
+                QcyApi.error(this, "EQ_COPY_RESTORE requires target_mac, preset, current_sha256, backup_sha256");
+            } else {
+                try {
+                    connection.restoreCustomEqCopy(intent.getStringExtra("target_mac"),
+                            intent.getIntExtra("preset", -1), intent.getStringExtra("current_sha256"),
+                            intent.getStringExtra("backup_sha256"));
+                } catch (ClassCastException ex) { QcyApi.error(this, "EQ_COPY_RESTORE extras have invalid types"); }
             }
         }
         else if (QcyApi.GET_DEVICE_INFO.equals(action)) connection.readDeviceInfo();
