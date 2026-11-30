@@ -58,6 +58,17 @@ case "${1:-help}" in
     [ "$3" -ge 129 ] && [ "$3" -le 254 ] || { echo 'Preset must be 129..254' >&2; exit 2; }
     adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.EQ_COPY_RESTORE" --es target_mac "$2" --ei preset "$3" --es current_sha256 "$4" --es backup_sha256 "$5"
     ;;
+  eq-87to59-plan)
+    [ "$#" -eq 6 ] || { echo 'Use: bash ./adb-test.sh eq-87to59-plan <source_MAC> <target_MAC> <source_87b.bin> <source_sha256> <target_sha256>' >&2; exit 2; }
+    [ -f "$4" ] && [ "$(wc -c < "$4")" -eq 87 ] || { echo 'Source must be exactly 87 bytes' >&2; exit 2; }
+    [ "$(sha256sum "$4" | cut -d ' ' -f 1)" = "$(printf '%s' "$5" | tr '[:upper:]' '[:lower:]')" ] || { echo '87-byte source SHA-256 mismatch' >&2; exit 2; }
+    eq_source_hex=$(od -An -v -tx1 "$4" | tr -d '[:space:]')
+    adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.EQ_87TO59_PREPARE" --es source_mac "$2" --es target_mac "$3" --es source_hex "$eq_source_hex" --es source_sha256 "$5" --es target_sha256 "$6"
+    ;;
+  eq-87to59-apply)
+    [ "$#" -eq 5 ] && [ "$5" = ACK_GAIN_INCREASE ] || { echo 'Use: bash ./adb-test.sh eq-87to59-apply <target_MAC> <target_sha256> <candidate_sha256> ACK_GAIN_INCREASE' >&2; exit 2; }
+    adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.EQ_87TO59_APPLY" --es target_mac "$2" --es target_sha256 "$3" --es candidate_sha256 "$4" --ez acknowledge_gain_risk true
+    ;;
   device-info) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_DEVICE_INFO" ;;
   eq-set)
     [ "$#" -eq 5 ] || { echo 'Use: bash ./adb-test.sh eq-set <band 1..12|0> <freq|gain|q|master> <integer centi-units> <expected_sha256> (master: band 0, -1500..-1200)' >&2; exit 2; }
@@ -94,6 +105,6 @@ case "${1:-help}" in
     ;;
   log) adb logcat -v time -s QcySrv ;;
   *)
-    printf '%s\n' 'Pouziti: bash ./adb-test.sh install [APK] | start | status | status-json | status-compact | status-raw | anc-text | eq-text | battery-text | refresh | eq | eq-capacity | eq-left | eq-right | eq-copy-apply <target_MAC> <target_sha256> <candidate_sha256> | eq-copy-restore <target_MAC> <preset> <current_sha256> <backup_sha256> | eq-copy-plan <source_MAC> <target_MAC> <source_59b.bin> <source_sha256> <target_sha256> | device-info | eq-set <band|0> <freq|gain|q|master> <value> <sha256> | eq-match-first | eq-probe <sha256> | eq-restore | anc [scene [0..2]] | transparency [0..6] | off | anc-target <MAC> <mode> <strength> [scene] | switch <name> <true|false> | ai-off | log | stop'
+    printf '%s\n' 'Pouziti: bash ./adb-test.sh install [APK] | start | status | status-json | status-compact | status-raw | anc-text | eq-text | battery-text | refresh | eq | eq-capacity | eq-left | eq-right | eq-87to59-plan <source_MAC> <target_MAC> <source_87b.bin> <source_sha256> <target_sha256> | eq-87to59-apply <target_MAC> <target_sha256> <candidate_sha256> ACK_GAIN_INCREASE | eq-copy-apply <target_MAC> <target_sha256> <candidate_sha256> | eq-copy-restore <target_MAC> <preset> <current_sha256> <backup_sha256> | eq-copy-plan <source_MAC> <target_MAC> <source_59b.bin> <source_sha256> <target_sha256> | device-info | eq-set <band|0> <freq|gain|q|master> <value> <sha256> | eq-match-first | eq-probe <sha256> | eq-restore | anc [scene [0..2]] | transparency [0..6] | off | anc-target <MAC> <mode> <strength> [scene] | switch <name> <true|false> | ai-off | log | stop'
     ;;
 esac

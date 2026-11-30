@@ -85,29 +85,40 @@ public final class QcyService extends Service {
         else if (QcyApi.GET_EQ_CAPACITY.equals(action)) connection.readEqCapacity();
         else if (QcyApi.GET_EQ_LEFT.equals(action)) connection.readEqLeft();
         else if (QcyApi.GET_EQ_RIGHT.equals(action)) connection.readEqRight();
-        else if (QcyApi.EQ_COPY_PREPARE.equals(action)) {
+        else if (QcyApi.EQ_COPY_PREPARE.equals(action) || QcyApi.EQ_87TO59_PREPARE.equals(action)) {
             if (intent == null || !intent.hasExtra("source_mac") || !intent.hasExtra("target_mac")
                     || !intent.hasExtra("source_hex") || !intent.hasExtra("source_sha256")
                     || !intent.hasExtra("target_sha256")) {
                 QcyApi.error(this, "EQ_COPY_PREPARE requires source_mac, target_mac, source_hex and both hashes");
             } else {
                 try {
-                    connection.prepareEqCopy(intent.getStringExtra("source_mac"),
-                            intent.getStringExtra("target_mac"), intent.getStringExtra("source_hex"),
-                            intent.getStringExtra("source_sha256"), intent.getStringExtra("target_sha256"));
+                    String sourceMac = intent.getStringExtra("source_mac");
+                    String targetMac = intent.getStringExtra("target_mac");
+                    String sourceHex = intent.getStringExtra("source_hex");
+                    String sourceHash = intent.getStringExtra("source_sha256");
+                    String targetHash = intent.getStringExtra("target_sha256");
+                    if (QcyApi.EQ_87TO59_PREPARE.equals(action))
+                        connection.prepareEq87To59(sourceMac, targetMac, sourceHex, sourceHash, targetHash);
+                    else connection.prepareEqCopy(sourceMac, targetMac, sourceHex, sourceHash, targetHash);
                 } catch (ClassCastException ex) {
                     QcyApi.error(this, "EQ_COPY_PREPARE extras must all be strings");
                 }
             }
         }
-        else if (QcyApi.EQ_COPY_APPLY.equals(action)) {
+        else if (QcyApi.EQ_COPY_APPLY.equals(action) || QcyApi.EQ_87TO59_APPLY.equals(action)) {
             if (intent == null || !intent.hasExtra("target_mac")
                     || !intent.hasExtra("target_sha256") || !intent.hasExtra("candidate_sha256")) {
                 QcyApi.error(this, "EQ_COPY_APPLY requires target_mac, target_sha256, candidate_sha256");
             } else {
                 try {
-                    connection.applyPreparedEqCopy(intent.getStringExtra("target_mac"),
-                            intent.getStringExtra("target_sha256"), intent.getStringExtra("candidate_sha256"));
+                    String targetMac = intent.getStringExtra("target_mac");
+                    String targetHash = intent.getStringExtra("target_sha256");
+                    String candidateHash = intent.getStringExtra("candidate_sha256");
+                    if (QcyApi.EQ_87TO59_APPLY.equals(action)) {
+                        if (!intent.getBooleanExtra("acknowledge_gain_risk", false))
+                            QcyApi.error(this, "EQ_87TO59_APPLY requires explicit gain-risk acknowledgment");
+                        else connection.applyPreparedEq87To59(targetMac, targetHash, candidateHash);
+                    } else connection.applyPreparedEqCopy(targetMac, targetHash, candidateHash);
                 } catch (ClassCastException ex) { QcyApi.error(this, "EQ_COPY_APPLY extras must be strings"); }
             }
         } else if (QcyApi.EQ_COPY_RESTORE.equals(action)) {

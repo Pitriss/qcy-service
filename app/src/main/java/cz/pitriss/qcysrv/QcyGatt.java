@@ -120,6 +120,7 @@ public final class QcyGatt {
     // There is deliberately no command to apply the plan to the earbuds.
     private static final String EQ_COPY_BACKUP_PREF = "eq-copy-backups";
     private String eqCopyState = "idle";
+    private String eqCopyMode; // custom59 or default87_to_custom59; never interchangeable
     private String eqCopyError;
     private String eqCopySourceMac, eqCopyTargetMac, eqCopySourceHex;
     private String eqCopySourceHash, eqCopyTargetHash, eqCopyBackupHash;
@@ -960,6 +961,7 @@ public final class QcyGatt {
         eqCopyReadSerial = -1;
         ++eqCopyToken;
         eqCopyPlan = null;
+        eqCopyMode = null;
         eqCopySourceMac = eqCopyTargetMac = eqCopySourceHex = null;
         eqCopySourceHash = eqCopyTargetHash = eqCopyBackupHash = null;
         eqCopyError = null;
@@ -977,9 +979,21 @@ public final class QcyGatt {
         return identity == null ? null : "custom59." + identity + "." + presetIndex;
     }
 
-    /** Read-only phase 1: the source snapshot comes from a user-controlled file. */
+    /** Read-only phase 1: a real 59-byte custom source, never a converted preview. */
     public void prepareEqCopy(String sourceMac, String targetMac, String sourceHex,
             String sourceHash, String targetHash) {
+        prepareEqTransfer(sourceMac, targetMac, sourceHex, sourceHash, targetHash, "custom59");
+    }
+
+    /** Separate read-only phase 1: verified 87-byte Default source and live 59-byte target. */
+    public void prepareEq87To59(String sourceMac, String targetMac, String sourceHex,
+            String sourceHash, String targetHash) {
+        prepareEqTransfer(sourceMac, targetMac, sourceHex, sourceHash, targetHash,
+                "default87_to_custom59");
+    }
+
+    private void prepareEqTransfer(String sourceMac, String targetMac, String sourceHex,
+            String sourceHash, String targetHash, String mode) {
         if (eqCopyReadSerial >= 0) {
             Log.i(QcyApi.TAG, "EQ_COPY_PREPARE already pending; duplicate ignored");
             return;
@@ -991,6 +1005,7 @@ public final class QcyGatt {
             return;
         }
         eqCopyPlan = null;
+        eqCopyMode = null;
         eqCopySourceMac = eqCopyTargetMac = eqCopySourceHex = null;
         eqCopySourceHash = eqCopyTargetHash = eqCopyBackupHash = null;
         eqCopyError = null;
@@ -999,7 +1014,9 @@ public final class QcyGatt {
             return;
         }
         try {
-            QcyEqCopy.checkedSource(sourceMac, targetMac, sourceHex, sourceHash);
+            if ("default87_to_custom59".equals(mode))
+                QcyEq87to59.checkedSource(sourceMac, targetMac, sourceHex, sourceHash);
+            else QcyEqCopy.checkedSource(sourceMac, targetMac, sourceHex, sourceHash);
             QcyEqCopy.sha(targetHash);
             eqCopySourceMac = QcyEqCopy.mac(sourceMac);
             eqCopyTargetMac = QcyEqCopy.mac(targetMac);
@@ -1011,6 +1028,7 @@ public final class QcyGatt {
             eqCopyReject("wrong_device", "connected bonded MAC differs from requested target");
             return;
         }
+        eqCopyMode = mode;
         eqCopySourceHex = sourceHex;
         eqCopySourceHash = QcyEqCopy.sha(sourceHash);
         eqCopyTargetHash = QcyEqCopy.sha(targetHash);
@@ -1036,8 +1054,13 @@ public final class QcyGatt {
         QcyEqCopy.Plan plan;
         try {
             if (!eqWriteGuard()) throw new IllegalArgumentException("target firmware or BLE guard changed");
-            plan = QcyEqCopy.plan(eqCopySourceMac, eqCopyTargetMac, pairedClassicAddress,
-                    eqCopySourceHex, eqCopySourceHash, eqCopyTargetHash, raw);
+            if ("default87_to_custom59".equals(eqCopyMode))
+                plan = QcyEq87to59.plan(eqCopySourceMac, eqCopyTargetMac, pairedClassicAddress,
+                        eqCopySourceHex, eqCopySourceHash, eqCopyTargetHash, raw);
+            else if ("custom59".equals(eqCopyMode))
+                plan = QcyEqCopy.plan(eqCopySourceMac, eqCopyTargetMac, pairedClassicAddress,
+                        eqCopySourceHex, eqCopySourceHash, eqCopyTargetHash, raw);
+            else throw new IllegalArgumentException("no valid prepared transfer mode");
         } catch (IllegalArgumentException ex) {
             eqCopyReject("incompatible", ex.getMessage());
             return;
@@ -1074,8 +1097,8 @@ public final class QcyGatt {
         eqCopyBackupHash = QcyProtocol.sha256Hex(raw);
         eqCopyState = "prepared";
         eqCopyError = null;
-        Log.i(QcyApi.TAG, "EQ_COPY_PREPARE compatible; target backup persisted; candidate_sha256="
-                + plan.candidateSha256 + "; NO EQ WRITE API EXISTS");
+        Log.i(QcyApi.TAG, "EQ " + eqCopyMode + " PREPARE compatible; target backup persisted; candidate_sha256="
+                + plan.candidateSha256 + "; read-only preparation, separate APPLY required");
         publish();
     }
 
@@ -1139,6 +1162,16 @@ public final class QcyGatt {
 
     /** Requires a prepared plan from this connection, exact hashes and a second user action. */
     public void applyPreparedEqCopy(String targetMac, String targetHash, String candidateHash) {
+        applyPreparedEqTransfer(targetMac, targetHash, candidateHash, "custom59");
+    }
+
+    /** Explicit separate action: never accept a synthetic preview as a 59B source. */
+    public void applyPreparedEq87To59(String targetMac, String targetHash, String candidateHash) {
+        applyPreparedEqTransfer(targetMac, targetHash, candidateHash, "default87_to_custom59");
+    }
+
+    private void applyPreparedEqTransfer(String targetMac, String targetHash,
+            String candidateHash, String requiredMode) {
         if (copyTransferActive()) {
             Log.w(QcyApi.TAG, "EQ_COPY_APPLY duplicate rejected; active transaction preserved");
             return;
@@ -1151,6 +1184,10 @@ public final class QcyGatt {
         }
         if (!"prepared".equals(eqCopyState) || eqCopyPlan == null || !eqWriteGuard()) {
             eqCopyTxFail("not_prepared", "prepare on this connected target first; no write performed");
+            return;
+        }
+        if (!requiredMode.equals(eqCopyMode)) {
+            eqCopyTxFail("wrong_mode", "requested APPLY action differs from prepared source layout; no write");
             return;
         }
         try {
@@ -2356,6 +2393,7 @@ public final class QcyGatt {
                     ? JSONObject.NULL : eqCapacityRcspStatus);
             putEqChannelStatus(o, "eq_left_probe", eqChannels.left);
             putEqChannelStatus(o, "eq_right_probe", eqChannels.right);
+            o.put("eq_copy_mode", eqCopyMode == null ? JSONObject.NULL : eqCopyMode);
             o.put("eq_copy_state", eqCopyState);
             o.put("eq_copy_error", eqCopyError == null ? JSONObject.NULL : eqCopyError);
             o.put("eq_copy_source_mac", eqCopySourceMac == null ? JSONObject.NULL : eqCopySourceMac);
@@ -2366,11 +2404,14 @@ public final class QcyGatt {
             o.put("eq_copy_candidate_sha256", eqCopyPlan == null
                     ? JSONObject.NULL : eqCopyPlan.candidateSha256);
             o.put("eq_copy_backup_sha256", eqCopyBackupHash == null ? JSONObject.NULL : eqCopyBackupHash);
-            o.put("eq_copy_write_enabled", "prepared".equals(eqCopyState) && eqCopyPlan != null
+            boolean eqTransferReady = "prepared".equals(eqCopyState) && eqCopyPlan != null
                     && !copyTransferActive() && eqReadSerial < 0 && eqCapacitySerial < 0
                     && !eqProbeBusy() && !eqSetBusy() && !switchBusy()
                     && aiOffPhase == AI_IDLE && !ancTargetActive()
-                    && toWrite.isEmpty() && eqWriteGuard());
+                    && toWrite.isEmpty() && eqWriteGuard();
+            o.put("eq_copy_write_enabled", eqTransferReady && "custom59".equals(eqCopyMode));
+            o.put("eq_87to59_write_enabled", eqTransferReady
+                    && "default87_to_custom59".equals(eqCopyMode));
             o.put("eq_copy_tx_state", eqCopyTxState);
             o.put("eq_copy_tx_error", eqCopyTxError == null ? JSONObject.NULL : eqCopyTxError);
             o.put("eq_copy_tx_target_mac", eqCopyTxTargetMac == null ? JSONObject.NULL : eqCopyTxTargetMac);

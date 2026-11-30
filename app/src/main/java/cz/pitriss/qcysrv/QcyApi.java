@@ -22,6 +22,8 @@ public final class QcyApi {
     public static final String EQ_COPY_PREPARE = PREFIX + "EQ_COPY_PREPARE";
     public static final String EQ_COPY_APPLY = PREFIX + "EQ_COPY_APPLY";
     public static final String EQ_COPY_RESTORE = PREFIX + "EQ_COPY_RESTORE";
+    public static final String EQ_87TO59_PREPARE = PREFIX + "EQ_87TO59_PREPARE";
+    public static final String EQ_87TO59_APPLY = PREFIX + "EQ_87TO59_APPLY";
     public static final String GET_DEVICE_INFO = PREFIX + "GET_DEVICE_INFO";
     public static final String SET_EQ = PREFIX + "SET_EQ";
     public static final String MATCH_EQ_FIRST = PREFIX + "MATCH_EQ_FIRST";
