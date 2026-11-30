@@ -76,6 +76,15 @@ public class ProtocolSelfTest {
                 "short firmware field cannot invent a version");
         // Read-only EQ query is the same wire format, targeting item 0x22.
         eq("FEDCBAC0FF000400FE0122EF", QcyProtocol.request(QcyProtocol.ITEM_EQ,true,0));
+        // Item 0x44 is queried via 0xFE: read-only, not a settings write.
+        eq("FEDCBAC0FF000433FE0144EF",
+                QcyProtocol.request(QcyProtocol.ITEM_EQ_CAPACITY,true,0x33));
+        QcyProtocol.Frame capacityRequest = new QcyProtocol.RcspParser().feed(
+                QcyProtocol.request(QcyProtocol.ITEM_EQ_CAPACITY,true,0x33)).get(0);
+        check(capacityRequest.command && capacityRequest.serial == 0x33
+                && capacityRequest.opcode == QcyProtocol.RCSP_CUSTOM
+                && QcyProtocol.hex(capacityRequest.payload).equals("FE0144"),
+                "EQ capacity probe is only a requestData(0x44) read");
         List<QcyProtocol.Item> eqItems = QcyProtocol.items(new byte[]{0x22,3,0x01,0x02,0x03},false);
         check(eqItems.size()==1 && eqItems.get(0).id==0x22 && eqItems.get(0).value.length==3,"eq payload roundtrip");
         check(QcyProtocol.items(QcyProtocol.qcyItem(0x23,(byte)1),true).get(0).value[0]==1,"switch parse");

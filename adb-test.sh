@@ -38,6 +38,7 @@ case "${1:-help}" in
     ;;
   refresh) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.REFRESH" ;;
   eq) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_EQ" ;;
+  eq-capacity) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_EQ_CAPACITY" ;;
   device-info) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_DEVICE_INFO" ;;
   eq-set)
     [ "$#" -eq 5 ] || { echo 'Use: bash ./adb-test.sh eq-set <band 1..12|0> <freq|gain|q|master> <integer centi-units> <expected_sha256> (master: band 0, -1500..-1200)' >&2; exit 2; }

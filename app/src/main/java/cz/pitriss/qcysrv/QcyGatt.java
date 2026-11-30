@@ -108,6 +108,12 @@ public final class QcyGatt {
     private String eqReadState = "idle";
     private int eqReadSerial = -1;
     private long eqReadToken, eqReadMs;
+    // Independent read-only diagnostic (candidate item 0x44); never an EQ write.
+    private String eqCapacityState = "idle";
+    private int eqCapacitySerial = -1;
+    private long eqCapacityToken, eqCapacityReadMs;
+    private byte[] eqCapacityRaw;
+    private Integer eqCapacityRcspStatus;
     private QcyProtocol.DeviceInfo lastDeviceInfo;
     private String deviceInfoState = "unknown";
     private static final String EQ_BACKUP_PREF = "eq-backups";
@@ -591,6 +597,7 @@ public final class QcyGatt {
         ++eqReadToken;
         eqReadState = "idle";
         eqReadMs = 0;
+        invalidateEqCapacity(false);
         ++switchWriteToken;
         switchWriteName = null;
         switchWriteState = "idle";
@@ -831,6 +838,56 @@ public final class QcyGatt {
                 publish();
             }
         }, 6000);
+    }
+
+    /**
+     * Probe candidate custom-EQ capacity on a live JieLi A30. GET request only.
+     * Keep responses separate from the normal 0x22 EQ snapshot. The meaning of
+     * item 0x44 on this model is NOT yet confirmed; expose raw value first.
+     */
+    public void readEqCapacity() {
+        eqCapacityRaw = null;
+        eqCapacityReadMs = 0;
+        eqCapacityRcspStatus = null;
+        if (eqCapacitySerial >= 0) {
+            Log.i(QcyApi.TAG, "EQ_CAPACITY already pending; duplicate ignored");
+            return;
+        }
+        if (!ready || !QcyProtocol.isJieli(vendorId)) {
+            eqCapacityState = "not_ready";
+            publish();
+            return;
+        }
+        if (eqReadSerial >= 0 || eqSetBusy() || eqProbeBusy() || ancTargetActive()) {
+            eqCapacityState = "busy";
+            publish();
+            return;
+        }
+        final int requestSerial = nextSerial();
+        final long token = ++eqCapacityToken;
+        eqCapacitySerial = requestSerial;
+        eqCapacityState = "pending";
+        Log.i(QcyApi.TAG, "EQ_CAPACITY GET candidate item=0x44 (read only)");
+        publish();
+        queue(QcyProtocol.request(QcyProtocol.ITEM_EQ_CAPACITY, true, requestSerial));
+        handler.postDelayed(() -> {
+            if (!stopped && ready && token == eqCapacityToken
+                    && requestSerial == eqCapacitySerial) {
+                eqCapacitySerial = -1;
+                eqCapacityState = "timeout";
+                publish();
+            }
+        }, 6000);
+    }
+
+    private void invalidateEqCapacity(boolean disconnect) {
+        eqCapacityState = eqCapacitySerial >= 0 ? "interrupted"
+                : (disconnect ? "not_ready" : "idle");
+        eqCapacitySerial = -1;
+        ++eqCapacityToken;
+        eqCapacityRaw = null;
+        eqCapacityReadMs = 0;
+        eqCapacityRcspStatus = null;
     }
 
     private String eqBackupKey() {
@@ -1570,6 +1627,13 @@ public final class QcyGatt {
                     eqReadSerial = -1;
                     publish();
                 }
+                if (frame.opcode == QcyProtocol.RCSP_CUSTOM
+                        && frame.serial == eqCapacitySerial) {
+                    eqCapacitySerial = -1;
+                    eqCapacityRcspStatus = frame.status;
+                    eqCapacityState = "rcsp_error";
+                    publish();
+                }
                 if (ancTargetActive() && (frame.serial == ancTargetReadSerial
                         || frame.serial == ancTargetVerifySerial
                         || frame.serial == ancTargetWriteSerial)) {
@@ -1596,6 +1660,16 @@ public final class QcyGatt {
                     }
                     boolean eqRequestReply = !frame.command && item.id == QcyProtocol.ITEM_EQ
                             && frame.serial == eqReadSerial;
+                    if (!frame.command && item.id == QcyProtocol.ITEM_EQ_CAPACITY
+                            && frame.serial == eqCapacitySerial) {
+                        eqCapacityRaw = Arrays.copyOf(item.value, item.value.length);
+                        eqCapacityReadMs = System.currentTimeMillis();
+                        eqCapacityState = item.value.length == 1 ? "ready" : "unexpected_layout";
+                        eqCapacitySerial = -1;
+                        Log.i(QcyApi.TAG, "EQ_CAPACITY_READ item=0x44 bytes=" + item.value.length
+                                + " hex=" + QcyProtocol.hex(item.value));
+                        publish();
+                    }
                     acceptItem(item);
                     if (eqRequestReply) {
                         eqReadState = lastEqState == null ? "unsupported_layout" : "ready";
@@ -1747,9 +1821,21 @@ public final class QcyGatt {
                     ? JSONObject.NULL : lastEqState.masterGainCentiDb / 100.0);
             o.put("eq_filter_count", lastEqState == null ? JSONObject.NULL : lastEqState.filters.size());
             o.put("eq_snapshot_sha256", lastEqRaw == null ? JSONObject.NULL : QcyProtocol.sha256Hex(lastEqRaw));
+            o.put("eq_raw_hex", lastEqRaw == null ? JSONObject.NULL : QcyProtocol.hex(lastEqRaw));
             o.put("eq_read_state", eqReadState);
             o.put("eq_read_ms", eqReadMs == 0 ? JSONObject.NULL : eqReadMs);
             o.put("eq_payload_bytes", lastEqRaw == null ? JSONObject.NULL : lastEqRaw.length);
+            o.put("eq_capacity_probe_state", eqCapacityState);
+            o.put("eq_capacity_probe_raw_hex", eqCapacityRaw == null
+                    ? JSONObject.NULL : QcyProtocol.hex(eqCapacityRaw));
+            o.put("eq_capacity_probe_bytes", eqCapacityRaw == null
+                    ? JSONObject.NULL : eqCapacityRaw.length);
+            o.put("eq_capacity_probe_raw_u8", eqCapacityRaw == null || eqCapacityRaw.length != 1
+                    ? JSONObject.NULL : QcyProtocol.u(eqCapacityRaw[0]));
+            o.put("eq_capacity_probe_read_ms", eqCapacityReadMs == 0
+                    ? JSONObject.NULL : eqCapacityReadMs);
+            o.put("eq_capacity_probe_rcsp_status", eqCapacityRcspStatus == null
+                    ? JSONObject.NULL : eqCapacityRcspStatus);
             boolean eqWriteAllowed = eqWriteGuard();
             o.put("eq_master_editable", QcyEqTelemetry.masterEditable(lastEqState, eqWriteAllowed));
             java.util.List<QcyEqTelemetry.Band> bands = QcyEqTelemetry.bands(lastEqState, eqWriteAllowed);
@@ -1862,6 +1948,7 @@ public final class QcyGatt {
         eqReadSerial = -1;
         ++eqReadToken;
         eqReadMs = 0;
+        invalidateEqCapacity(true);
         eqSetReadSerial = -1;
         ++eqSetToken;
         eqProbeReadSerial = -1;
@@ -1924,6 +2011,7 @@ public final class QcyGatt {
         eqReadSerial = -1;
         ++eqReadToken;
         eqReadMs = 0;
+        invalidateEqCapacity(true);
         eqSetReadSerial = -1;
         ++eqSetToken;
         eqProbeReadSerial = -1;
