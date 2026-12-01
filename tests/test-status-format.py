@@ -157,6 +157,59 @@ class FormatterTests(unittest.TestCase):
         output = run_formatter('')
         self.assertNotEqual(output.returncode, 0)
 
+    def test_eq_edit_cli_intent_arguments_and_busy(self):
+        mac = '02:00:00:00:00:01'
+        baseline = 'a' * 64
+        candidate = 'b' * 64
+        with tempfile.TemporaryDirectory(prefix='qcy-adb-edit-') as directory:
+            fake_adb = Path(directory) / 'adb'
+            fake_adb.write_text("""#!/usr/bin/env python3
+import json, os, shlex, sys
+args = sys.argv[1:]
+assert args[:5] == ['shell', 'am', 'broadcast', '-n', 'cz.pitriss.qcysrv/.EqTuneReceiver']
+assert args[5] == '-a'
+action = args[6].split('.')[-1]
+extras = {}
+for offset in range(7, len(args), 3):
+    prefix, key, value = args[offset:offset+3]
+    assert prefix == '--es'
+    extras[key], = shlex.split(value)
+result = {'action': action, 'extras': extras}
+if os.environ.get('QCY_TEST_BUSY') == '1':
+    result = {'request_error': 'another BLE operation is active'}
+print('Broadcast completed: result=0, data="' + json.dumps(result) + '"')
+""")
+            fake_adb.chmod(0o755)
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ.get('PATH', ''))
+
+            def call(args):
+                return subprocess.run(['bash', str(ROOT / 'adb-test.sh'), *args],
+                                      cwd=ROOT, env=env, capture_output=True, encoding='utf-8')
+
+            for command, args, suffix, extras in [
+                ('plan', [mac, baseline, '8:gain:700', '0:master:-1400'], 'PLAN',
+                 {'target_mac': mac, 'current_sha256': baseline, 'edits': '8:gain:700 0:master:-1400'}),
+                ('apply', [mac, baseline, candidate, 'APPLY_CUSTOM_EQ'], 'APPLY',
+                 {'target_mac': mac, 'baseline_sha256': baseline, 'candidate_sha256': candidate,
+                  'confirmation': 'APPLY_CUSTOM_EQ'}),
+                ('status', [], 'STATUS', {}),
+                ('history', [mac], 'HISTORY', {'target_mac': mac}),
+                ('restore', [mac, candidate, baseline, 'RESTORE_CUSTOM_EQ'], 'RESTORE',
+                 {'target_mac': mac, 'current_sha256': candidate, 'backup_sha256': baseline,
+                  'confirmation': 'RESTORE_CUSTOM_EQ'}),
+            ]:
+                with self.subTest(command=command):
+                    result = call(['eq-edit-' + command, *args])
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout), {'action': 'EQ_EDIT_' + suffix, 'extras': extras})
+            self.assertEqual(call(['eq-edit-apply', mac, baseline, candidate, 'yes']).returncode, 2)
+            self.assertEqual(call(['eq-edit-restore', mac, candidate, baseline, 'yes']).returncode, 2)
+            self.assertEqual(call(['eq-edit-plan', mac, baseline]).returncode, 2)
+            env['QCY_TEST_BUSY'] = '1'
+            busy = call(['eq-edit-apply', mac, baseline, candidate, 'APPLY_CUSTOM_EQ'])
+            self.assertEqual(busy.returncode, 1)
+            self.assertIn('active', busy.stderr)
+
     def test_adb_helper_status_and_status_raw(self):
         with tempfile.TemporaryDirectory(prefix='qcy-adb-test-') as directory:
             fake_adb = Path(directory) / 'adb'

@@ -7,6 +7,10 @@ import java.util.Locale;
 public final class QcyEqCopy {
     private QcyEqCopy() {}
     public static final int BYTES = 59;
+    static final int MASTER_MIN = -3000, MASTER_MAX = 0;
+    static final int FREQUENCY_MIN = 20, FREQUENCY_MAX = 22000;
+    static final int GAIN_MIN = -2500, GAIN_MAX = 2500;
+    static final int Q_MIN = 10, Q_MAX = 1200;
 
     public static final class Plan {
         public final String sourceMac, targetMac, sourceSha256, targetSha256, candidateSha256;
@@ -44,13 +48,13 @@ public final class QcyEqCopy {
         if (eq == null || raw.length != BYTES || eq.filters.size() != 8
                 || eq.presetIndex < 0x81 || eq.presetIndex > 0xFE)
             throw new IllegalArgumentException("requires an 8-filter 59-byte custom preset (0x81..0xFE)");
-        if (eq.masterGainCentiDb < -3000 || eq.masterGainCentiDb > 0)
+        if (eq.masterGainCentiDb < MASTER_MIN || eq.masterGainCentiDb > MASTER_MAX)
             throw new IllegalArgumentException("custom EQ preamp outside conservative -30..0 dB range");
         for (int i = 0; i < 8; i++) {
             QcyProtocol.EqFilter f = eq.filters.get(i);
-            if (f.frequencyHz < 20 || f.frequencyHz > 22000
-                    || f.gainCentiDb < -2500 || f.gainCentiDb > 2500
-                    || f.qHundredths < 10 || f.qHundredths > 1200)
+            if (f.frequencyHz < FREQUENCY_MIN || f.frequencyHz > FREQUENCY_MAX
+                    || f.gainCentiDb < GAIN_MIN || f.gainCentiDb > GAIN_MAX
+                    || f.qHundredths < Q_MIN || f.qHundredths > Q_MAX)
                 throw new IllegalArgumentException("custom EQ band " + (i + 1) + " outside tested safety envelope");
         }
         if (!Arrays.equals(QcyProtocol.encodeEq(eq), raw))

@@ -9,6 +9,21 @@ catalog_arg() {
   printf '%s' "$1" | sed "s/'/'\\\\''/g"
   printf "'"
 }
+eq_edit_request() {
+  action=$1
+  shift
+  answer=$(adb shell am broadcast -n "$TUNE_RECEIVER" -a "$PACKAGE.EQ_EDIT_$action" "$@")
+  result=$(printf '%s\n' "$answer" | python3 -B "$(dirname "$0")/tools/qcy-status.py" json)
+  printf '%s\n' "$result" | python3 -c '
+import json, sys
+text = sys.stdin.read()
+result = json.loads(text)
+if result.get("request_error"):
+    print(result["request_error"], file=sys.stderr)
+    sys.exit(1)
+print(text, end="")
+'
+}
 case "${1:-help}" in
   install)
     apk="${2:-./qcy-srv-debug.apk}"
@@ -79,6 +94,32 @@ case "${1:-help}" in
   eq-capacity) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_EQ_CAPACITY" ;;
   eq-left) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_EQ_LEFT" ;;
   eq-right) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_EQ_RIGHT" ;;
+  eq-edit-plan)
+    [ "$#" -ge 4 ] || { echo 'Použití: bash ./adb-test.sh eq-edit-plan <MAC> <aktuální SHA256> <band:pole:hodnota> [další editace...]' >&2; exit 2; }
+    target=$2
+    current=$3
+    shift 3
+    eq_edit_request PLAN --es target_mac "$(catalog_arg "$target")" \
+      --es current_sha256 "$(catalog_arg "$current")" --es edits "$(catalog_arg "$*")"
+    ;;
+  eq-edit-apply)
+    [ "$#" -eq 5 ] && [ "$5" = APPLY_CUSTOM_EQ ] || { echo 'Použití: bash ./adb-test.sh eq-edit-apply <MAC> <baseline SHA256> <candidate SHA256> APPLY_CUSTOM_EQ' >&2; exit 2; }
+    eq_edit_request APPLY --es target_mac "$(catalog_arg "$2")" \
+      --es baseline_sha256 "$(catalog_arg "$3")" --es candidate_sha256 "$(catalog_arg "$4")" --es confirmation "$5"
+    ;;
+  eq-edit-status)
+    [ "$#" -eq 1 ] || { echo 'Použití: bash ./adb-test.sh eq-edit-status' >&2; exit 2; }
+    eq_edit_request STATUS
+    ;;
+  eq-edit-history)
+    [ "$#" -eq 2 ] || { echo 'Použití: bash ./adb-test.sh eq-edit-history <MAC>' >&2; exit 2; }
+    eq_edit_request HISTORY --es target_mac "$(catalog_arg "$2")"
+    ;;
+  eq-edit-restore)
+    [ "$#" -eq 5 ] && [ "$5" = RESTORE_CUSTOM_EQ ] || { echo 'Použití: bash ./adb-test.sh eq-edit-restore <MAC> <aktuální SHA256> <backup SHA256> RESTORE_CUSTOM_EQ' >&2; exit 2; }
+    eq_edit_request RESTORE --es target_mac "$(catalog_arg "$2")" \
+      --es current_sha256 "$(catalog_arg "$3")" --es backup_sha256 "$(catalog_arg "$4")" --es confirmation "$5"
+    ;;
   eq-tune-status)
     answer=$(bash "$0" status-json)
     printf '%s\n' "$answer" | python3 -c '
@@ -174,6 +215,7 @@ print(json.dumps(result, indent=2))
     ;;
   log) adb logcat -v time -s QcySrv ;;
   *)
+    printf '%s\n' 'Editor custom EQ: eq-edit-plan <MAC> <aktuální SHA256> 8:gain:700 [další editace...] | eq-edit-apply <MAC> <baseline SHA256> <candidate SHA256> APPLY_CUSTOM_EQ | eq-edit-status | eq-edit-history <MAC> | eq-edit-restore <MAC> <aktuální SHA256> <backup SHA256> RESTORE_CUSTOM_EQ'
     printf '%s\n' 'Ladění mm: eq-tune-status | eq-tune-plan <cílová MAC> | eq-tune-apply <cílová MAC> <SHA256 v1> <SHA256 v2> APPLY_MM_V2_TO_MY_A30 | eq-tune-restore <cílová MAC> <čerstvý SHA256> RESTORE_MM_V1_TO_MY_A30'
     printf '%s\n' 'EQ katalog Android: bash ./adb-test.sh eq-catalog status|list|save-as|rename|delete|export|import|preview|apply <MAC> [args]'
     printf '%s\n' 'EQ inventura: bash ./adb-test.sh eq-presets <MAC> [--catalog FILE] [--target-master CENTI_DB] [--reserve CENTI_DB]'

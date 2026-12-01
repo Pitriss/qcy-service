@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /** No Activity. Android foreground service receives intents through CommandReceiver. */
@@ -43,6 +44,25 @@ public final class QcyService extends Service {
         } catch (ClassCastException ex) {
             QcyApi.error(context, "EQ tune extras must be strings");
         }
+    }
+
+    static JSONObject handleEqEdit(Intent intent) throws JSONException {
+        QcyService service = active;
+        if (service == null || service.connection == null)
+            throw new IllegalArgumentException("EQ editor requires an already running QCY service");
+        String action = intent.getAction();
+        String error = null;
+        if (!EqTuneReceiver.EDIT_STATUS.equals(action)) {
+            boolean apply = EqTuneReceiver.EDIT_APPLY.equals(action);
+            boolean restore = EqTuneReceiver.EDIT_RESTORE.equals(action);
+            error = service.connection.runEqEdit(action, intent.getStringExtra("target_mac"),
+                    intent.getStringExtra(apply ? "baseline_sha256" : "current_sha256"),
+                    intent.getStringExtra(restore ? "backup_sha256" : "candidate_sha256"),
+                    intent.getStringExtra("edits"), intent.getStringExtra("confirmation"));
+        }
+        JSONObject result = service.connection.eqEditStatus();
+        if (error != null) result.put("request_error", error);
+        return result;
     }
 
     public static boolean dispatchToRunning(Intent intent) {
