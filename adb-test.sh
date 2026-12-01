@@ -2,6 +2,7 @@
 set -eu
 PACKAGE=cz.pitriss.qcysrv
 RECEIVER="$PACKAGE/.CommandReceiver"
+TUNE_RECEIVER="$PACKAGE/.EqTuneReceiver"
 # adb joins remote shell arguments. Quote each user-supplied catalog value.
 catalog_arg() {
   printf "'"
@@ -78,6 +79,37 @@ case "${1:-help}" in
   eq-capacity) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_EQ_CAPACITY" ;;
   eq-left) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_EQ_LEFT" ;;
   eq-right) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_EQ_RIGHT" ;;
+  eq-tune-status)
+    answer=$(bash "$0" status-json)
+    printf '%s\n' "$answer" | python3 -c '
+import json, sys
+status = json.load(sys.stdin)
+fields = ("connected", "connection_phase", "device_mac", "firmware_version",
+          "firmware_vid", "firmware_pid", "ble_mtu", "eq_preset_index",
+          "eq_payload_bytes", "eq_snapshot_sha256", "eq_read_ms", "eq_read_state")
+result = {key: status.get(key) for key in fields}
+result.update({key: value for key, value in status.items() if key.startswith("eq_tune_")})
+if not status.get("connected"):
+    result["eq_tune_apply_enabled"] = False
+result["tune_transaction"] = (
+    {key[11:]: value for key, value in status.items() if key.startswith("eq_copy_tx_")}
+    if status.get("eq_copy_tx_mode") == "mm_v2_tune" else None
+)
+print(json.dumps(result, indent=2))
+'
+    ;;
+  eq-tune-plan)
+    [ "$#" -eq 2 ] || { echo 'Použití: bash ./adb-test.sh eq-tune-plan <spárovaná cílová MAC>' >&2; exit 2; }
+    adb shell am broadcast -n "$TUNE_RECEIVER" -a "$PACKAGE.EQ_TUNE_PREPARE" --es target_mac "$(catalog_arg "$2")"
+    ;;
+  eq-tune-apply)
+    [ "$#" -eq 5 ] && [ "$5" = APPLY_MM_V2_TO_MY_A30 ] || { echo 'Použití: bash ./adb-test.sh eq-tune-apply <cílová MAC> <SHA256 v1> <SHA256 v2> APPLY_MM_V2_TO_MY_A30' >&2; exit 2; }
+    adb shell am broadcast -n "$TUNE_RECEIVER" -a "$PACKAGE.EQ_TUNE_APPLY" --es target_mac "$(catalog_arg "$2")" --es baseline_sha256 "$(catalog_arg "$3")" --es candidate_sha256 "$(catalog_arg "$4")" --es confirmation "$5"
+    ;;
+  eq-tune-restore)
+    [ "$#" -eq 4 ] && [ "$4" = RESTORE_MM_V1_TO_MY_A30 ] || { echo 'Použití: bash ./adb-test.sh eq-tune-restore <cílová MAC> <SHA256 z čerstvého čtení> RESTORE_MM_V1_TO_MY_A30' >&2; exit 2; }
+    adb shell am broadcast -n "$TUNE_RECEIVER" -a "$PACKAGE.EQ_TUNE_RESTORE" --es target_mac "$(catalog_arg "$2")" --es current_sha256 "$(catalog_arg "$3")" --es confirmation "$4"
+    ;;
   eq-copy-plan)
     [ "$#" -eq 6 ] || { echo 'Use: bash ./adb-test.sh eq-copy-plan <source_MAC> <target_MAC> <source_59b.bin> <source_sha256> <target_sha256>' >&2; exit 2; }
     [ -f "$4" ] && [ "$(wc -c < "$4")" -eq 59 ] || { echo 'Source snapshot must be an existing 59-byte file' >&2; exit 2; }
@@ -142,6 +174,7 @@ case "${1:-help}" in
     ;;
   log) adb logcat -v time -s QcySrv ;;
   *)
+    printf '%s\n' 'Ladění mm: eq-tune-status | eq-tune-plan <cílová MAC> | eq-tune-apply <cílová MAC> <SHA256 v1> <SHA256 v2> APPLY_MM_V2_TO_MY_A30 | eq-tune-restore <cílová MAC> <čerstvý SHA256> RESTORE_MM_V1_TO_MY_A30'
     printf '%s\n' 'EQ katalog Android: bash ./adb-test.sh eq-catalog status|list|save-as|rename|delete|export|import|preview|apply <MAC> [args]'
     printf '%s\n' 'EQ inventura: bash ./adb-test.sh eq-presets <MAC> [--catalog FILE] [--target-master CENTI_DB] [--reserve CENTI_DB]'
     printf '%s\n' 'Pouziti: bash ./adb-test.sh install [APK] | start | status | status-json | status-compact | status-raw | anc-text | eq-text | battery-text | refresh | eq | eq-capacity | eq-left | eq-right | eq-87to59-plan <source_MAC> <target_MAC> <source_87b.bin> <source_sha256> <target_sha256> | eq-87to59-apply <target_MAC> <target_sha256> <candidate_sha256> ACK_GAIN_INCREASE | eq-copy-apply <target_MAC> <target_sha256> <candidate_sha256> | eq-copy-restore <target_MAC> <preset> <current_sha256> <backup_sha256> | eq-copy-plan <source_MAC> <target_MAC> <source_59b.bin> <source_sha256> <target_sha256> | device-info | eq-set <band|0> <freq|gain|q|master> <value> <sha256> | eq-match-first | eq-probe <sha256> | eq-restore | anc [scene [0..2]] | transparency [0..6] | off | anc-target <MAC> <mode> <strength> [scene] | switch <name> <true|false> | ai-off | log | stop'

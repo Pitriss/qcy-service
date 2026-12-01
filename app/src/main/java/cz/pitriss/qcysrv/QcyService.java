@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
+import android.content.Context;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
@@ -27,6 +28,22 @@ public final class QcyService extends Service {
     }
 
     public static boolean isRunning() { return active != null; }
+
+    // Called on the main thread only by the permission-protected receiver.
+    static void handleEqTune(Context context, Intent intent) {
+        QcyService service = active;
+        if (service == null || service.connection == null) {
+            QcyApi.error(context, "EQ tune requires an already running QCY service");
+            return;
+        }
+        try {
+            service.connection.runEqTune(intent.getAction(), intent.getStringExtra("target_mac"),
+                    intent.getStringExtra("baseline_sha256"), intent.getStringExtra("candidate_sha256"),
+                    intent.getStringExtra("current_sha256"), intent.getStringExtra("confirmation"));
+        } catch (ClassCastException ex) {
+            QcyApi.error(context, "EQ tune extras must be strings");
+        }
+    }
 
     public static boolean dispatchToRunning(Intent intent) {
         QcyService service = active;

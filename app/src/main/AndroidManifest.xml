@@ -30,6 +30,8 @@
                 <action android:name="cz.pitriss.qcysrv.AI_OFF" />
             </intent-filter>
         </receiver>
+        <receiver android:name=".EqTuneReceiver" android:exported="true"
+            android:permission="android.permission.DUMP" />
         <receiver android:name=".BootReceiver" android:enabled="true"
             android:exported="false">
             <intent-filter>
