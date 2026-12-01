@@ -10,6 +10,17 @@ public final class CommandReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         final String action = intent.getAction();
         if (action == null) return;
+        if (QcyEqCatalogIntents.ACTION.equals(action)) {
+            org.json.JSONObject result = QcyEqCatalogIntents.command(context, intent);
+            String json = result.toString();
+            if (isOrderedBroadcast()) setResultData(json);
+            context.sendBroadcast(new Intent(QcyEqCatalogIntents.RESULT)
+                    .putExtra("json", json)
+                    .putExtra("operation", result.optString("operation", ""))
+                    .putExtra("device_mac", result.optString("device_mac", ""))
+                    .putExtra("status", result.optString("status")));
+            return;
+        }
         if (QcyApi.GET_STATUS.equals(action)) {
             String cached = QcyApi.cached(context);
             if (!QcyService.isRunning()) {
@@ -17,6 +28,13 @@ public final class CommandReceiver extends BroadcastReceiver {
                     org.json.JSONObject state = new org.json.JSONObject(cached);
                     state.put("connected", false);
                     state.put("connection_phase", "service_not_running");
+                    cached = state.toString();
+                } catch (org.json.JSONException ignored) {}
+            }
+            if (intent.hasExtra("catalog_mac")) {
+                try {
+                    org.json.JSONObject state = new org.json.JSONObject(cached);
+                    state.put("eq_catalog", QcyEqCatalogIntents.status(context, intent));
                     cached = state.toString();
                 } catch (org.json.JSONException ignored) {}
             }
@@ -42,7 +60,7 @@ public final class CommandReceiver extends BroadcastReceiver {
                         .putExtra("battery_available", QcyApi.batteryAvailable(state));
             } catch (org.json.JSONException ignored) {}
             context.sendBroadcast(snapshot);
-            Log.i(QcyApi.TAG, "GET_STATUS " + cached);
+            if (!intent.hasExtra("catalog_mac")) Log.i(QcyApi.TAG, "GET_STATUS " + cached);
             return;
         }
         if (QcyApi.GET_ANC_TEXT.equals(action)) {

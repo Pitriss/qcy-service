@@ -14,3 +14,5 @@ java -cp "$classes" HumanStatusSelfTest
 java -cp "$classes" DeviceIdentitySelfTest
 python3 ./tests/test-device-routing.py
 python3 -B ./tests/test-eq-audit.py
+python3 -B ./tests/test-eq-presets.py
+python3 -B ./tests/test-eq-catalog.py "$classes"

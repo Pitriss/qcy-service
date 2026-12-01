@@ -2,6 +2,12 @@
 set -eu
 PACKAGE=cz.pitriss.qcysrv
 RECEIVER="$PACKAGE/.CommandReceiver"
+# adb joins remote shell arguments. Quote each user-supplied catalog value.
+catalog_arg() {
+  printf "'"
+  printf '%s' "$1" | sed "s/'/'\\\\''/g"
+  printf "'"
+}
 case "${1:-help}" in
   install)
     apk="${2:-./qcy-srv-debug.apk}"
@@ -35,6 +41,37 @@ case "${1:-help}" in
   eq-text|battery-text)
     answer=$(adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_STATUS")
     printf '%s\n' "$answer" | python3 "$(dirname "$0")/tools/qcy-status.py" "$1"
+    ;;
+  eq-presets)
+    shift
+    [ "$#" -ge 1 ] || { echo 'Use: bash ./adb-test.sh eq-presets <MAC> [--catalog FILE] [--target-master CENTI_DB] [--reserve CENTI_DB]' >&2; exit 2; }
+    answer=$(adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_STATUS")
+    printf '%s\n' "$answer" | python3 -B "$(dirname "$0")/tools/qcy-eq-presets.py" --adb-status "$@"
+    ;;
+  eq-catalog)
+    operation=${2:-}
+    address=${3:-}
+    case "$operation:$#" in
+      status:3)
+        answer=$(adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_STATUS" --es catalog_mac "$(catalog_arg "$address")")
+        printf '%s\n' "$answer" | python3 -B "$(dirname "$0")/tools/qcy-status.py" json
+        exit ;;
+      list:3|export:4|preview:4|apply:4) set -- "${4:-}" ;;
+      list:4) set -- '' --es target_master_centi_db "$(catalog_arg "$4")" ;;
+      preview:5) set -- "$4" --es target_master_centi_db "$(catalog_arg "$5")" ;;
+      save-as:5) set -- '' --es name "$(catalog_arg "$4")" --es sha256 "$(catalog_arg "$5")" ;;
+      rename:6) set -- "$4" --es revision "$(catalog_arg "$5")" --es name "$(catalog_arg "$6")" ;;
+      delete:7) set -- "$4" --es revision "$(catalog_arg "$5")" --es sha256 "$(catalog_arg "$6")" --es origin "$(catalog_arg "$7")" ;;
+      import:4) set -- '' --es archive "$(catalog_arg "$4")" ;;
+      *)
+        echo 'Use: bash ./adb-test.sh eq-catalog status|list|save-as|rename|delete|export|import|preview|apply <MAC> [args]' >&2
+        exit 2 ;;
+    esac
+    id=$1
+    shift
+    if [ -n "$id" ]; then set -- --es id "$(catalog_arg "$id")" "$@"; fi
+    answer=$(adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.EQ_CATALOG" --es operation "$operation" --es device_mac "$(catalog_arg "$address")" "$@")
+    printf '%s\n' "$answer" | python3 -B "$(dirname "$0")/tools/qcy-status.py" json
     ;;
   refresh) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.REFRESH" ;;
   eq) adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_EQ" ;;
@@ -105,6 +142,8 @@ case "${1:-help}" in
     ;;
   log) adb logcat -v time -s QcySrv ;;
   *)
+    printf '%s\n' 'EQ katalog Android: bash ./adb-test.sh eq-catalog status|list|save-as|rename|delete|export|import|preview|apply <MAC> [args]'
+    printf '%s\n' 'EQ inventura: bash ./adb-test.sh eq-presets <MAC> [--catalog FILE] [--target-master CENTI_DB] [--reserve CENTI_DB]'
     printf '%s\n' 'Pouziti: bash ./adb-test.sh install [APK] | start | status | status-json | status-compact | status-raw | anc-text | eq-text | battery-text | refresh | eq | eq-capacity | eq-left | eq-right | eq-87to59-plan <source_MAC> <target_MAC> <source_87b.bin> <source_sha256> <target_sha256> | eq-87to59-apply <target_MAC> <target_sha256> <candidate_sha256> ACK_GAIN_INCREASE | eq-copy-apply <target_MAC> <target_sha256> <candidate_sha256> | eq-copy-restore <target_MAC> <preset> <current_sha256> <backup_sha256> | eq-copy-plan <source_MAC> <target_MAC> <source_59b.bin> <source_sha256> <target_sha256> | device-info | eq-set <band|0> <freq|gain|q|master> <value> <sha256> | eq-match-first | eq-probe <sha256> | eq-restore | anc [scene [0..2]] | transparency [0..6] | off | anc-target <MAC> <mode> <strength> [scene] | switch <name> <true|false> | ai-off | log | stop'
     ;;
 esac

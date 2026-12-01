@@ -16,8 +16,15 @@ import org.json.JSONObject;
 public final class QcyService extends Service {
     private static final String CHANNEL = "qcy-a30-background";
     private static final int NOTIFICATION_ID = 8076;
-    private QcyGatt connection;
     private static volatile QcyService active;
+    private QcyGatt connection;
+    private JSONObject liveStatus;
+
+    /** Only the current service instance, never the persisted status of a prior process. */
+    static JSONObject catalogLiveStatus() {
+        QcyService service = active;
+        return service == null ? null : service.liveStatus;
+    }
 
     public static boolean isRunning() { return active != null; }
 
@@ -47,6 +54,7 @@ public final class QcyService extends Service {
         }
         connection = new QcyGatt(this, status -> {
             QcyApi.publish(this, status);
+            liveStatus = status;
             String mode = status.optString("anc_mode", "unknown");
             lastSummary = status.optBoolean("connected", false) ? "Connected · ANC " + mode :
                     "A30: " + status.optString("connection_phase", "disconnected");
