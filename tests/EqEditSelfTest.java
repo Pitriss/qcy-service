@@ -1,9 +1,20 @@
 package cz.pitriss.qcysrv;
 
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class EqEditSelfTest {
     private static final String MAC = "02:00:00:00:00:01";
@@ -54,6 +65,8 @@ public final class EqEditSelfTest {
         rejects(() -> new QcyEqEdit.Identity(MAC, 0x2007, 0x1C52, 0x8076, 247, false), "Jieli");
         session(tune);
         history(Path.of(args[0]), tune);
+        historyPublication(Path.of(args[0]));
+        concurrentHistory(Path.of(args[0]));
         readback(multi, arbitrary);
         System.out.println("EQ Edit PASS");
     }
@@ -82,13 +95,13 @@ public final class EqEditSelfTest {
     }
 
     private static void history(Path directory, QcyEqEdit.Plan tune) throws Exception {
-        QcyEqEdit.History history = new QcyEqEdit.History(directory);
+        QcyEqEdit.History history = new QcyEqEdit.History(directory, EqEditSelfTest::syncDirectory);
         byte[] b = tune.candidate();
         byte[] c = plan(b, "3:gain:-1300 0:master:-1450").candidate();
         history.save(DEVICE, A);
         history.save(DEVICE, b);
         history.save(DEVICE, A);
-        QcyEqEdit.History restarted = new QcyEqEdit.History(directory);
+        QcyEqEdit.History restarted = new QcyEqEdit.History(directory, EqEditSelfTest::syncDirectory);
         check(restarted.list(MAC).size() == 2 && restarted.list(OTHER).isEmpty(), "A to B to C history");
         rejects(() -> restarted.load(identity(OTHER), 0x82, sha(b)), "restore wrong identity");
         rejects(() -> restarted.load(DEVICE, 0x83, sha(b)), "restore wrong slot");
@@ -112,6 +125,97 @@ public final class EqEditSelfTest {
         check(Arrays.equals(b, Files.readAllBytes(corrupt)), "conflicting snapshot remains untouched");
         check(restarted.list(MAC).stream().anyMatch(s -> s.sha.equals(sha(A)) && !s.valid),
                 "history identifies corrupt digest");
+    }
+
+    private static void historyPublication(Path root) throws Exception {
+        Path directory = Files.createDirectory(root.resolve("edit-publication"));
+        Path target = directory.resolve(DEVICE.filePrefix() + "82." + sha(A) + ".bin");
+        Path incomplete = Files.write(directory.resolve("eq-edit-interrupted.pending"), new byte[]{A[0]});
+        AtomicInteger syncs = new AtomicInteger();
+        QcyEqEdit.History normal = new QcyEqEdit.History(directory, dir -> {
+            check(Arrays.equals(A, Files.readAllBytes(target)), "directory sync follows full publication");
+            if (syncs.incrementAndGet() == 1) throw new IOException("injected snapshot directory sync");
+            syncDirectory(dir);
+        });
+        check(normal.list(MAC).isEmpty(), "incomplete pending is excluded from history");
+        rejects(() -> normal.load(DEVICE, 0x82, sha(A)), "pending cannot be restored");
+
+        QcyEqEdit.History brokenMove = new QcyEqEdit.History(directory, (pending, destination) -> {
+            check(target.equals(destination) && directory.equals(pending.getParent())
+                    && Files.notExists(destination) && Arrays.equals(A, Files.readAllBytes(pending)),
+                    "move receives full bytes in the target directory");
+            throw new AtomicMoveNotSupportedException("private source", "private target", "injected");
+        }, dir -> { throw new AssertionError("directory sync after failed move"); });
+        ioRejects(() -> brokenMove.save(DEVICE, A), "publish snapshot: AtomicMoveNotSupportedException");
+        check(normal.list(MAC).isEmpty(), "failed publication leaves no snapshot");
+        try (var entries = Files.list(directory)) {
+            check(entries.toList().equals(List.of(incomplete)), "failed publication cleans only its pending file");
+        }
+
+        Files.write(target, new byte[]{A[0]});
+        rejects(() -> normal.save(DEVICE, A), "truncated snapshot");
+        check(Files.size(target) == 1, "truncated target remains untouched");
+        Files.delete(target);
+
+        Path linkSource = directory.resolve("link-source");
+        Files.createSymbolicLink(target, linkSource.getFileName());
+        rejects(() -> normal.save(DEVICE, A), "dangling snapshot symlink");
+        check(Files.isSymbolicLink(target) && Files.notExists(linkSource), "dangling symlink remains untouched");
+        Files.write(linkSource, A);
+        rejects(() -> normal.save(DEVICE, A), "snapshot symlink to exact bytes");
+        check(Files.isSymbolicLink(target) && Arrays.equals(A, Files.readAllBytes(linkSource)),
+                "valid symlink referent remains untouched");
+        check(syncs.get() == 0, "invalid snapshots never reach directory sync");
+        Files.delete(target);
+
+        ioRejects(() -> normal.save(DEVICE, A), "injected snapshot directory sync");
+        Object publishedKey = Files.readAttributes(target, BasicFileAttributes.class).fileKey();
+        normal.save(DEVICE, A);
+        check(syncs.get() == 2 && publishedKey.equals(Files.readAttributes(target, BasicFileAttributes.class).fileKey()),
+                "retry syncs the already published snapshot without replacing it");
+        try (var entries = Files.newDirectoryStream(directory, "eq-edit-*.pending")) {
+            check(entries.iterator().next().equals(incomplete), "unrelated pending survives");
+        }
+    }
+
+    private static void concurrentHistory(Path root) throws Exception {
+        Path directory = Files.createDirectory(root.resolve("edit-concurrent"));
+        AtomicInteger moves = new AtomicInteger();
+        QcyEqEdit.History.MoveSnapshot move = (pending, target) -> {
+            check(moves.incrementAndGet() == 1, "only one writer may publish the same snapshot");
+            Files.move(pending, target, StandardCopyOption.ATOMIC_MOVE);
+            check(Files.notExists(pending, LinkOption.NOFOLLOW_LINKS), "rename consumed the pending name");
+        };
+        QcyEqEdit.History first = new QcyEqEdit.History(directory, move, EqEditSelfTest::syncDirectory);
+        QcyEqEdit.History second = new QcyEqEdit.History(directory, move, EqEditSelfTest::syncDirectory);
+        CountDownLatch start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var one = executor.submit(() -> { start.await(); first.save(DEVICE, A); return null; });
+            var two = executor.submit(() -> { start.await(); second.save(DEVICE, A); return null; });
+            start.countDown();
+            one.get(10, TimeUnit.SECONDS);
+            two.get(10, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+        check(moves.get() == 1 && first.list(MAC).size() == 1, "concurrent saves share one valid snapshot");
+    }
+
+    private static void syncDirectory(Path directory) throws IOException {
+        try (FileChannel dir = FileChannel.open(directory, StandardOpenOption.READ)) {
+            dir.force(true);
+        }
+    }
+
+    private static void ioRejects(CheckedAction action, String message) throws Exception {
+        try {
+            action.run();
+        } catch (IOException expected) {
+            check(message.equals(expected.getMessage()), "expected diagnostic: " + message);
+            return;
+        }
+        throw new AssertionError("I/O failure was not propagated: " + message);
     }
 
     private static void readback(QcyEqEdit.Plan plan, byte[] original) {

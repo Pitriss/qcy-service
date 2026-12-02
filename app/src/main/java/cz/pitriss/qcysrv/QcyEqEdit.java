@@ -4,13 +4,13 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.channels.FileChannel;
 import java.nio.file.DirectoryStream;
-import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -244,9 +244,27 @@ final class QcyEqEdit {
     static final class History {
         private static final Pattern NAME = Pattern.compile(
                 "eq-edit\\.([0-9A-F]{12})\\.([0-9a-f]{4})\\.([0-9a-f]{4})\\.([0-9a-f]{4})\\.([0-9]+)\\.custom59\\.([0-9a-f]{2})\\.([0-9a-f]{64})\\.bin");
+        private static final Object SAVE_LOCK = new Object();
         private final Path directory;
+        private final MoveSnapshot moveSnapshot;
+        private final SyncDirectory syncDirectory;
 
-        History(Path directory) { this.directory = directory; }
+        interface MoveSnapshot { void move(Path pending, Path target) throws IOException; }
+        interface SyncDirectory { void sync(Path directory) throws IOException; }
+
+        History(Path directory, SyncDirectory syncDirectory) {
+            this(directory, History::moveAtomically, syncDirectory);
+        }
+
+        History(Path directory, MoveSnapshot moveSnapshot, SyncDirectory syncDirectory) {
+            this.directory = directory;
+            this.moveSnapshot = moveSnapshot;
+            this.syncDirectory = syncDirectory;
+        }
+
+        private static void moveAtomically(Path pending, Path target) throws IOException {
+            Files.move(pending, target, StandardCopyOption.ATOMIC_MOVE);
+        }
 
         static String prefix(String mac) { return "eq-edit." + QcyEqCopy.mac(mac).replace(":", ""); }
 
@@ -260,28 +278,54 @@ final class QcyEqEdit {
             int slot = QcyProtocol.u(baseline[0]);
             String sha = QcyProtocol.sha256Hex(baseline);
             Path target = path(identity, slot, sha);
-            if (Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) {
-                Path pending = Files.createTempFile(directory, "eq-edit-", ".pending");
-                try {
-                    try (FileOutputStream stream = new FileOutputStream(pending.toFile())) {
-                        stream.write(baseline);
-                        stream.getFD().sync();
-                    }
-                    // Publish complete bytes atomically without replacing a competing snapshot.
-                    try {
-                        Files.createLink(target, pending);
-                    } catch (FileAlreadyExistsException ex) {
-                        // Validate the existing file below.
-                    }
-                } finally {
-                    Files.deleteIfExists(pending);
+
+            // All writers of these app-private names run in one process. ATOMIC_MOVE may
+            // replace a target, so hold the shared lock from the absence check through publication.
+            synchronized (SAVE_LOCK) {
+                if (Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) {
+                    publish(target, baseline);
                 }
+                try {
+                    if (!Arrays.equals(load(identity, slot, sha), baseline))
+                        throw new IllegalArgumentException("backup_conflict: stored baseline bytes differ");
+                } catch (IOException | UnsupportedOperationException ex) {
+                    throw ioFailure("verify snapshot", ex);
+                }
+                // Retry the directory sync even when a previous save already published the file.
+                syncDirectory.sync(directory);
             }
-            if (!Arrays.equals(load(identity, slot, sha), baseline))
-                throw new IllegalArgumentException("backup_conflict: stored baseline bytes differ");
-            try (FileChannel dir = FileChannel.open(directory, StandardOpenOption.READ)) {
-                dir.force(true);
+        }
+
+        private void publish(Path target, byte[] baseline) throws IOException {
+            Path pending;
+            try {
+                pending = Files.createTempFile(directory, "eq-edit-", ".pending");
+            } catch (IOException ex) {
+                throw ioFailure("create pending snapshot", ex);
             }
+            String phase = "write pending snapshot";
+            try {
+                try (FileOutputStream stream = new FileOutputStream(pending.toFile())) {
+                    stream.write(baseline);
+                    phase = "sync pending snapshot";
+                    stream.getFD().sync();
+                    phase = "close pending snapshot";
+                }
+                phase = "publish snapshot";
+                moveSnapshot.move(pending, target);
+            } catch (IOException | UnsupportedOperationException ex) {
+                IOException failure = ioFailure(phase, ex);
+                try {
+                    Files.deleteIfExists(pending);
+                } catch (IOException cleanup) {
+                    failure.addSuppressed(ioFailure("clean up pending snapshot", cleanup));
+                }
+                throw failure;
+            }
+        }
+
+        private static IOException ioFailure(String phase, Exception cause) {
+            return new IOException(phase + ": " + cause.getClass().getSimpleName(), cause);
         }
 
         byte[] restoreCandidate(Identity identity, String currentSha, String backupSha, byte[] fresh)
@@ -305,14 +349,30 @@ final class QcyEqEdit {
         }
 
         private static byte[] loadExact(Path snapshot, int slot, String sha) throws IOException {
-            if (!Files.isRegularFile(snapshot, LinkOption.NOFOLLOW_LINKS)
-                    || Files.size(snapshot) != QcyEqCopy.BYTES)
-                throw new IllegalArgumentException("backup_missing_or_conflict: expected an immutable 59-byte snapshot");
-            byte[] raw = Files.readAllBytes(snapshot);
+            BasicFileAttributes attributes;
+            try {
+                attributes = Files.readAttributes(snapshot, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            } catch (NoSuchFileException ex) {
+                throw invalidSnapshot();
+            }
+            if (!attributes.isRegularFile() || attributes.size() != QcyEqCopy.BYTES)
+                throw invalidSnapshot();
+            ByteBuffer bytes = ByteBuffer.allocate(QcyEqCopy.BYTES + 1);
+            try (var channel = Files.newByteChannel(snapshot, LinkOption.NOFOLLOW_LINKS)) {
+                while (bytes.hasRemaining() && channel.read(bytes) != -1) {
+                    // Allow short reads while bounding the snapshot size.
+                }
+            }
+            if (bytes.position() != QcyEqCopy.BYTES) throw invalidSnapshot();
+            byte[] raw = Arrays.copyOf(bytes.array(), QcyEqCopy.BYTES);
             QcyEqCopy.requireCustom59(raw);
             if (QcyProtocol.u(raw[0]) != slot || !QcyProtocol.sha256Hex(raw).equals(sha))
                 throw new IllegalArgumentException("backup_conflict: saved slot or SHA-256 differs");
             return raw;
+        }
+
+        private static IllegalArgumentException invalidSnapshot() {
+            return new IllegalArgumentException("backup_missing_or_conflict: expected an immutable 59-byte snapshot");
         }
 
         List<Snapshot> list(String mac) throws IOException {

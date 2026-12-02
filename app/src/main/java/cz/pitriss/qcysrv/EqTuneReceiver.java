@@ -45,7 +45,7 @@ public final class EqTuneReceiver extends BroadcastReceiver {
 
     private static JSONObject editHistory(Context context, Intent intent) throws IOException, JSONException {
         String mac = QcyEqCopy.mac(intent.getStringExtra("target_mac"));
-        QcyEqEdit.History history = new QcyEqEdit.History(context.getFilesDir().toPath());
+        QcyEqEdit.History history = AndroidEqHistory.in(context.getFilesDir());
         JSONArray rows = new JSONArray();
         for (QcyEqEdit.Snapshot snapshot : history.list(mac)) {
             JSONObject row = new JSONObject();

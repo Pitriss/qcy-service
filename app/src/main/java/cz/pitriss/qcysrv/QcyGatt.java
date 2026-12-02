@@ -1153,7 +1153,7 @@ public final class QcyGatt {
     }
 
     private QcyEqEdit.History eqEditHistory() {
-        return new QcyEqEdit.History(context.getFilesDir().toPath());
+        return AndroidEqHistory.in(context.getFilesDir());
     }
 
     private boolean eqTuneIdentity() {
