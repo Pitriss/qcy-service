@@ -139,6 +139,11 @@ public final class QcyGatt {
     private QcyEqEdit.Identity eqEditTargetIdentity;
     private String eqEditChanges;
     private JSONObject eqEditLastTransaction;
+    private static final String EQ_CATALOG_MODE = "custom59_catalog";
+    private final QcyEqCatalog eqCatalog;
+    private QcyEqCatalog.Profile eqCatalogProfile;
+    private String eqCatalogProfileId, eqCatalogRevision, eqCatalogPartialSha;
+    private JSONObject eqCatalogLastTransaction;
     private String eqCopyTxTargetMac, eqCopyTxExpectedHash, eqCopyTxCandidateHash;
     private String eqCopyTxBackupHashExpected, eqCopyTxReadbackHash;
     private int eqCopyTxPreset = -1, eqCopyTxReadSerial = -1, eqCopyTxWriteSerial = -1;
@@ -369,6 +374,7 @@ public final class QcyGatt {
     public interface Listener { void changed(JSONObject status); }
     public QcyGatt(Context c, Listener listener) {
         this.context = c.getApplicationContext();
+        this.eqCatalog = new QcyEqCatalog(this.context.getFilesDir().toPath());
         this.listener = listener;
         String lastMac = null;
         try {
@@ -1115,7 +1121,7 @@ public final class QcyGatt {
     /** Own the EQ write lane until all readback/rollback decisions are finished. */
     public boolean copyTransferActive() {
         switch (eqCopyTxState) {
-            case "checking_tune_prepare": case "checking_edit_prepare":
+            case "checking_tune_prepare": case "checking_edit_prepare": case "checking_catalog":
             case "checking_apply": case "copy_queued": case "verifying_copy":
             case "rollback_queued": case "verifying_rollback":
             case "checking_restore": case "restore_queued": case "verifying_restore":
@@ -1133,7 +1139,9 @@ public final class QcyGatt {
 
     private boolean isTuneTx() { return QcyEqTune.MODE.equals(eqCopyTxMode); }
 
-    private boolean isEditTx() { return QcyEqEdit.MODE.equals(eqCopyTxMode); }
+    private boolean isCatalogTx() { return EQ_CATALOG_MODE.equals(eqCopyTxMode); }
+
+    private boolean isEditTx() { return QcyEqEdit.MODE.equals(eqCopyTxMode) || isCatalogTx(); }
 
     private boolean strictEqTx() { return isTuneTx() || isEditTx(); }
 
@@ -1374,12 +1382,8 @@ public final class QcyGatt {
         }
     }
 
-    String runEqEdit(String action, String target, String currentSha, String candidateSha,
-            String changes, String confirmation) {
-        boolean applying = EqTuneReceiver.EDIT_APPLY.equals(action);
-        if (!eqEdit.admit(copyTransferActive() || eqEditLaneBusy(), applying))
-            return "another BLE operation is active";
-        eqCopyTxMode = QcyEqEdit.MODE;
+    private void beginEqEditTransaction(String mode) {
+        eqCopyTxMode = mode;
         eqCopyTxTargetMac = null;
         eqCopyTxPreset = -1;
         eqCopyTxOriginal = eqCopyTxDesired = null;
@@ -1389,11 +1393,48 @@ public final class QcyGatt {
         eqCopyTxReadbackHash = eqCopyTxError = null;
         eqCopyTxWriteSerial = -1;
         eqEditTargetIdentity = null;
+    }
+
+    private QcyEqEdit.Identity requireEqEditIdentity() {
+        QcyEqEdit.Identity identity = eqEditIdentity();
+        if (identity == null)
+            throw new IllegalArgumentException("requires a ready bonded Jieli A30 with verified V_2.0.0.7, VID/PID and MTU 247");
+        return identity;
+    }
+
+    String activateEqCatalog(String target, String id, String revision, String sha, String confirmation) {
+        if (copyTransferActive() || eqEditLaneBusy()) return "another BLE operation is active";
+        beginEqEditTransaction(EQ_CATALOG_MODE);
+        eqCatalogProfile = null;
+        eqCatalogProfileId = id;
+        eqCatalogRevision = revision;
+        eqCatalogPartialSha = null;
+        eqCopyTxBleAccepted = false;
+        try {
+            eqCopyTxTargetMac = QcyEqCopy.mac(target);
+            eqEditTargetIdentity = requireEqEditIdentity();
+            eqCatalogProfile = eqCatalog.activationProfile(eqEditTargetIdentity, target, id, revision, sha, confirmation);
+            eqCopyTxCandidateHash = eqCatalogProfile.sha();
+            if (eqEdit.pending() != null) markEqEditPlanInvalid("plan_invalidated");
+            eqEdit.clear();
+            eqCopyTxRead("checking_catalog");
+            return null;
+        } catch (IOException | IllegalArgumentException ex) {
+            String error = ex instanceof IOException ? "catalog_storage_error" : ex.getMessage();
+            eqCopyTxFail("activation_rejected", error);
+            return error;
+        }
+    }
+
+    String runEqEdit(String action, String target, String currentSha, String candidateSha,
+            String changes, String confirmation) {
+        boolean applying = EqTuneReceiver.EDIT_APPLY.equals(action);
+        if (!eqEdit.admit(copyTransferActive() || eqEditLaneBusy(), applying))
+            return "another BLE operation is active";
+        beginEqEditTransaction(QcyEqEdit.MODE);
         if (!applying) eqEditPreview = null;
         try {
-            eqEditTargetIdentity = eqEditIdentity();
-            if (eqEditTargetIdentity == null)
-                throw new IllegalArgumentException("requires a ready bonded Jieli A30 with verified V_2.0.0.7, VID/PID and MTU 247");
+            eqEditTargetIdentity = requireEqEditIdentity();
             eqEditTargetIdentity.requireTarget(target);
             eqCopyTxTargetMac = eqEditTargetIdentity.mac;
             eqCopyTxExpectedHash = QcyEqCopy.sha(currentSha);
@@ -1429,6 +1470,25 @@ public final class QcyGatt {
 
     private void eqEditOnRead(String phase, byte[] raw) throws IOException {
         switch (phase) {
+            case "checking_catalog":
+                eqCopyTxExpectedHash = QcyProtocol.sha256Hex(raw);
+                eqCopyTxPreset = QcyProtocol.u(raw[0]);
+                try {
+                    eqCopyTxDesired = eqCatalog.activationCandidate(eqCatalogProfile, raw);
+                } catch (IOException ex) {
+                    eqCopyTxFail("activation_rejected", "catalog_storage_error");
+                    return;
+                }
+                if (Arrays.equals(raw, eqCopyTxDesired)) {
+                    eqCopyTxState = "already_active";
+                    eqCopyTxVerified = true;
+                    publish();
+                } else {
+                    eqCopyTxReadbackHash = null;
+                    saveEqEditBaseline(raw);
+                    eqCopyTxSend("copy_queued", eqCopyTxDesired);
+                }
+                return;
             case "checking_edit_prepare":
                 eqEditPreview = QcyEqEdit.plan(eqEditTargetIdentity, eqCopyTxExpectedHash, raw, eqEditChanges);
                 eqEdit.prepare(eqEditPreview);
@@ -1482,11 +1542,16 @@ public final class QcyGatt {
                 break;
             case UNCHANGED:
                 eqCopyTxState = restoring ? "not_restored" : "not_applied";
+                if (isCatalogTx()) eqCopyTxError = "readback still equals the saved baseline";
                 eqCopyTxVerified = false;
                 publish();
                 break;
             case PARTIAL:
                 byte[] saved = eqEditHistory().rollbackBaseline(eqEditTargetIdentity, eqCopyTxOriginal);
+                if (isCatalogTx()) {
+                    eqCatalogPartialSha = eqCopyTxReadbackHash;
+                    eqCopyTxReadbackHash = null;
+                }
                 eqCopyTxVerified = false;
                 eqCopyTxSend("rollback_queued", saved);
                 break;
@@ -1584,6 +1649,12 @@ public final class QcyGatt {
             return;
         }
         eqCopyTxReadbackHash = QcyProtocol.sha256Hex(raw);
+        if (isCatalogTx() && phase.startsWith("verifying")
+                && !Integer.valueOf(0).equals(eqCopyTxAckStatus)) {
+            eqCopyTxFail("verifying_rollback".equals(phase) ? "rollback_unverified" : "copy_unverified",
+                    "missing or unsuccessful write ACK; no further writes");
+            return;
+        }
         try {
             if (isEditTx() && !"verifying_rollback".equals(phase)) {
                 eqEditOnRead(phase, raw);
@@ -1653,6 +1724,7 @@ public final class QcyGatt {
             String state = isEditTx() && ex instanceof IOException ? "backup_io_error"
                     : isEditTx() && ex.getMessage() != null && ex.getMessage().startsWith("backup_") ? "backup_rejected"
                     : "checking_apply".equals(phase) ? "baseline_mismatch"
+                    : "checking_catalog".equals(phase) ? "activation_rejected"
                     : "checking_restore".equals(phase) ? "restore_rejected"
                     : ("checking_tune_prepare".equals(phase) || "checking_edit_prepare".equals(phase)) ? "prepare_rejected"
                     : "verifying_restore".equals(phase) ? "restore_unverified" : "copy_unverified";
@@ -2319,6 +2391,18 @@ public final class QcyGatt {
             if (!toWrite.isEmpty()) scheduleWriter();
             return;
         }
+        if (strictWrite && isCatalogTx() && "copy_queued".equals(eqCopyTxState)) {
+            // Catalog broadcasts and this writer share the main looper. No catalog
+            // change can interleave between this check and the GATT call below.
+            try {
+                eqCatalog.requireCurrent(eqCatalogProfile);
+            } catch (IOException | IllegalArgumentException ex) {
+                eqCopyTxFail("activation_rejected",
+                        ex instanceof IOException ? "catalog_storage_error" : ex.getMessage());
+                if (!toWrite.isEmpty()) scheduleWriter();
+                return;
+            }
+        }
         try {
             boolean ok;
             if (Build.VERSION.SDK_INT >= 33) {
@@ -2401,7 +2485,8 @@ public final class QcyGatt {
                 continue;
             }
             if (!frame.command && frame.opcode == QcyProtocol.RCSP_CUSTOM) {
-                if (eqCopyTxWriteSerial >= 0 && frame.serial == eqCopyTxWriteSerial) {
+                if (eqCopyTxWriteSerial >= 0 && frame.serial == eqCopyTxWriteSerial
+                        && (!isCatalogTx() || Boolean.TRUE.equals(eqCopyTxBleAccepted))) {
                     eqCopyTxAckStatus = frame.status; // Observed ACK, not proof of EQ application.
                     if (isTuneTx() && frame.status != 0) {
                         eqCopyTxFail("write_unverified", "tune write returned a nonzero RCSP status");
@@ -2653,22 +2738,7 @@ public final class QcyGatt {
         out.put("other_type_fields", new JSONArray());
         out.put("master_band", 0);
         out.put("slot_switch_supported", false);
-        if (isEditTx()) {
-            JSONObject tx = new JSONObject();
-            tx.put("state", eqCopyTxState);
-            tx.put("target_mac", nullable(eqCopyTxTargetMac));
-            tx.put("slot", eqCopyTxPreset < 0 ? JSONObject.NULL : eqCopyTxPreset);
-            tx.put("error", nullable(eqCopyTxError));
-            tx.put("baseline_sha256", nullable(eqCopyTxExpectedHash));
-            tx.put("candidate_sha256", nullable(eqCopyTxCandidateHash));
-            tx.put("readback_sha256", nullable(eqCopyTxReadbackHash));
-            tx.put("gatt_accepted", nullable(eqCopyTxBleAccepted));
-            tx.put("ack", nullable(eqCopyTxAckStatus));
-            tx.put("verified", nullable(eqCopyTxVerified));
-            tx.put("applied", "applied".equals(eqCopyTxState));
-            tx.put("restored", "restored".equals(eqCopyTxState) || "already_restored".equals(eqCopyTxState));
-            eqEditLastTransaction = tx;
-        }
+        if (QcyEqEdit.MODE.equals(eqCopyTxMode)) eqEditLastTransaction = eqEditTransactionStatus();
         out.put("transaction", nullable(eqEditLastTransaction));
         if (eqEditPreview != null) {
             JSONObject preview = new JSONObject();
@@ -2693,12 +2763,56 @@ public final class QcyGatt {
         return out;
     }
 
+    private JSONObject eqEditTransactionStatus() throws JSONException {
+        JSONObject tx = new JSONObject();
+        tx.put("state", eqCopyTxState);
+        tx.put("target_mac", nullable(eqCopyTxTargetMac));
+        tx.put("slot", eqCopyTxPreset < 0 ? JSONObject.NULL : eqCopyTxPreset);
+        tx.put("error", nullable(eqCopyTxError));
+        tx.put("baseline_sha256", nullable(eqCopyTxExpectedHash));
+        tx.put("candidate_sha256", nullable(eqCopyTxCandidateHash));
+        tx.put("readback_sha256", nullable(eqCopyTxReadbackHash));
+        tx.put("gatt_accepted", nullable(eqCopyTxBleAccepted));
+        tx.put("ack", nullable(eqCopyTxAckStatus));
+        tx.put("verified", nullable(eqCopyTxVerified));
+        tx.put("applied", "applied".equals(eqCopyTxState));
+        tx.put("restored", "restored".equals(eqCopyTxState) || "already_restored".equals(eqCopyTxState));
+        return tx;
+    }
+
+    private JSONObject catalogTransactionStatus() throws JSONException {
+        JSONObject tx = eqEditTransactionStatus();
+        tx.put("profile_id", nullable(eqCatalogProfileId));
+        tx.put("profile_name", nullable(eqCatalogProfile == null ? null : eqCatalogProfile.name()));
+        tx.put("profile_revision", nullable(eqCatalogRevision));
+        if (eqCatalogPartialSha != null) {
+            JSONObject rollback = new JSONObject();
+            rollback.put("readback_sha256", nullable(eqCopyTxReadbackHash));
+            rollback.put("gatt_accepted", nullable(eqCopyTxBleAccepted));
+            rollback.put("ack", nullable(eqCopyTxAckStatus));
+            rollback.put("verified", nullable(eqCopyTxVerified));
+            tx.put("rollback", rollback);
+            tx.put("readback_sha256", eqCatalogPartialSha);
+            tx.put("gatt_accepted", true);
+            tx.put("ack", 0);
+            tx.put("verified", false);
+        }
+        return tx;
+    }
+
+    JSONObject eqCatalogActivationStatus() throws JSONException {
+        JSONObject out = new JSONObject();
+        out.put("busy", copyTransferActive() || eqEditLaneBusy());
+        out.put("transaction", nullable(eqCatalogLastTransaction));
+        return out;
+    }
+
     private boolean matchesPendingEqEdit() {
         return eqEdit.pending().identity.matches(eqEditIdentity());
     }
 
     private void markEqEditPlanInvalid(String state) {
-        if (isEditTx() && "prepared".equals(eqCopyTxState)) {
+        if (QcyEqEdit.MODE.equals(eqCopyTxMode) && "prepared".equals(eqCopyTxState)) {
             eqCopyTxState = state;
         } else if (eqEditLastTransaction != null && "prepared".equals(eqEditLastTransaction.optString("state"))) {
             try { eqEditLastTransaction.put("state", state); } catch (JSONException ignored) {}
@@ -2821,6 +2935,7 @@ public final class QcyGatt {
             o.put("eq_copy_tx_readback_sha256", eqCopyTxReadbackHash == null
                     ? JSONObject.NULL : eqCopyTxReadbackHash);
             o.put("eq_edit", eqEditStatus());
+            if (isCatalogTx()) eqCatalogLastTransaction = catalogTransactionStatus();
             boolean eqWriteAllowed = eqWriteGuard();
             o.put("eq_master_editable", QcyEqTelemetry.masterEditable(lastEqState, eqWriteAllowed));
             java.util.List<QcyEqTelemetry.Band> bands = QcyEqTelemetry.bands(lastEqState, eqWriteAllowed);

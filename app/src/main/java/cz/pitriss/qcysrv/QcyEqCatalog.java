@@ -21,6 +21,7 @@ import java.util.UUID;
 /** App-private snapshots grouped by bonded address. No transport dependency. */
 final class QcyEqCatalog {
     static final int VERSION = 1;
+    static final String CONFIRM_ACTIVATE = "APPLY_CATALOG_EQ";
     static final long MAX_READ_AGE_MS = 30_000;
     private static final String SCHEMA = "qcy-eq-catalog:" + VERSION;
     private static final int MAX_PROFILES = 32;
@@ -105,6 +106,41 @@ final class QcyEqCatalog {
         require(source.readMs <= now && now - source.readMs <= MAX_READ_AGE_MS, "stale_active_read");
         require(validSha(expectedSha) && expectedSha.equals(reportedSha), "active_sha_changed");
         return new Profile(newId(), newId(), name, hex, expectedSha, source, "live_read");
+    }
+
+    Profile activationProfile(QcyEqEdit.Identity live, String target, String id,
+                              String revision, String sha, String confirmation) throws IOException {
+        require(CONFIRM_ACTIVATE.equals(confirmation), "explicit APPLY_CATALOG_EQ confirmation required");
+        live.requireTarget(target);
+        Profile profile = activationProfile(live.mac, id, revision, sha);
+        Snapshot source = profile.source;
+        var liveInfo = new QcyProtocol.DeviceInfo(live.firmware, live.vid, live.pid, null, 0);
+        require(source.mac.equals(live.mac) && source.firmware.equals(liveInfo.versionName())
+                && source.vid.equals(String.format(Locale.ROOT, "0x%04X", live.vid))
+                && source.pid.equals(String.format(Locale.ROOT, "0x%04X", live.pid))
+                && source.mtu == live.mtu, "source_identity_mismatch");
+        QcyEqCopy.requireCustom59(QcyProtocol.fromHex(profile.hex));
+        return profile;
+    }
+
+    private Profile activationProfile(String mac, String id, String revision, String sha) throws IOException {
+        synchronized (LOCK) {
+            Profile profile = current(load(mac), id, revision);
+            require(profile.sha.equals(sha), "sha_mismatch");
+            return profile;
+        }
+    }
+
+    void requireCurrent(Profile selected) throws IOException {
+        Profile current = activationProfile(selected.source.mac, selected.id, selected.revision, selected.sha);
+        require(current.equals(selected), "profile_changed");
+    }
+
+    byte[] activationCandidate(Profile selected, byte[] fresh) throws IOException {
+        requireCurrent(selected);
+        byte[] candidate = QcyProtocol.fromHex(selected.hex);
+        QcyEqEdit.verifyCompatible(fresh, candidate);
+        return candidate;
     }
 
     Map<String, Object> execute(String operation, String address, String id, String name,

@@ -9,11 +9,16 @@ catalog_arg() {
   printf '%s' "$1" | sed "s/'/'\\\\''/g"
   printf "'"
 }
+guarded_eq_request() {
+  action=$1
+  shift
+  answer=$(adb shell am broadcast -n "$TUNE_RECEIVER" -a "$PACKAGE.$action" "$@")
+  printf '%s\n' "$answer" | python3 -B "$(dirname "$0")/tools/qcy-status.py" json
+}
 eq_edit_request() {
   action=$1
   shift
-  answer=$(adb shell am broadcast -n "$TUNE_RECEIVER" -a "$PACKAGE.EQ_EDIT_$action" "$@")
-  result=$(printf '%s\n' "$answer" | python3 -B "$(dirname "$0")/tools/qcy-status.py" json)
+  result=$(guarded_eq_request "EQ_EDIT_$action" "$@")
   printf '%s\n' "$result" | python3 -c '
 import json, sys
 text = sys.stdin.read()
@@ -68,6 +73,15 @@ case "${1:-help}" in
     operation=${2:-}
     address=${3:-}
     case "$operation:$#" in
+      activate:7)
+        [ "$7" = APPLY_CATALOG_EQ ] || { echo 'Použití: bash ./adb-test.sh eq-catalog activate <MAC> <ID> <REVISION> <PROFILE_SHA256> APPLY_CATALOG_EQ' >&2; exit 2; }
+        guarded_eq_request EQ_CATALOG_ACTIVATE --es target_mac "$(catalog_arg "$address")" \
+          --es profile_id "$(catalog_arg "$4")" --es profile_revision "$(catalog_arg "$5")" \
+          --es profile_sha256 "$(catalog_arg "$6")" --es confirmation "$7"
+        exit ;;
+      activation-status:2)
+        guarded_eq_request EQ_CATALOG_ACTIVATION_STATUS
+        exit ;;
       status:3)
         answer=$(adb shell am broadcast -n "$RECEIVER" -a "$PACKAGE.GET_STATUS" --es catalog_mac "$(catalog_arg "$address")")
         printf '%s\n' "$answer" | python3 -B "$(dirname "$0")/tools/qcy-status.py" json
@@ -80,7 +94,7 @@ case "${1:-help}" in
       delete:7) set -- "$4" --es revision "$(catalog_arg "$5")" --es sha256 "$(catalog_arg "$6")" --es origin "$(catalog_arg "$7")" ;;
       import:4) set -- '' --es archive "$(catalog_arg "$4")" ;;
       *)
-        echo 'Use: bash ./adb-test.sh eq-catalog status|list|save-as|rename|delete|export|import|preview|apply <MAC> [args]' >&2
+        echo 'Použití: bash ./adb-test.sh eq-catalog status|list|save-as|rename|delete|export|import|preview|apply <MAC> [args] nebo activate <MAC> <ID> <REVISION> <PROFILE_SHA256> APPLY_CATALOG_EQ nebo activation-status' >&2
         exit 2 ;;
     esac
     id=$1
@@ -218,6 +232,7 @@ print(json.dumps(result, indent=2))
     printf '%s\n' 'Editor custom EQ: eq-edit-plan <MAC> <aktuální SHA256> 8:gain:700 [další editace...] | eq-edit-apply <MAC> <baseline SHA256> <candidate SHA256> APPLY_CUSTOM_EQ | eq-edit-status | eq-edit-history <MAC> | eq-edit-restore <MAC> <aktuální SHA256> <backup SHA256> RESTORE_CUSTOM_EQ'
     printf '%s\n' 'Ladění mm: eq-tune-status | eq-tune-plan <cílová MAC> | eq-tune-apply <cílová MAC> <SHA256 v1> <SHA256 v2> APPLY_MM_V2_TO_MY_A30 | eq-tune-restore <cílová MAC> <čerstvý SHA256> RESTORE_MM_V1_TO_MY_A30'
     printf '%s\n' 'EQ katalog Android: bash ./adb-test.sh eq-catalog status|list|save-as|rename|delete|export|import|preview|apply <MAC> [args]'
+    printf '%s\n' 'Aktivace EQ: eq-catalog activate <MAC> <ID> <REVISION> <PROFILE_SHA256> APPLY_CATALOG_EQ | eq-catalog activation-status'
     printf '%s\n' 'EQ inventura: bash ./adb-test.sh eq-presets <MAC> [--catalog FILE] [--target-master CENTI_DB] [--reserve CENTI_DB]'
     printf '%s\n' 'Pouziti: bash ./adb-test.sh install [APK] | start | status | status-json | status-compact | status-raw | anc-text | eq-text | battery-text | refresh | eq | eq-capacity | eq-left | eq-right | eq-87to59-plan <source_MAC> <target_MAC> <source_87b.bin> <source_sha256> <target_sha256> | eq-87to59-apply <target_MAC> <target_sha256> <candidate_sha256> ACK_GAIN_INCREASE | eq-copy-apply <target_MAC> <target_sha256> <candidate_sha256> | eq-copy-restore <target_MAC> <preset> <current_sha256> <backup_sha256> | eq-copy-plan <source_MAC> <target_MAC> <source_59b.bin> <source_sha256> <target_sha256> | device-info | eq-set <band|0> <freq|gain|q|master> <value> <sha256> | eq-match-first | eq-probe <sha256> | eq-restore | anc [scene [0..2]] | transparency [0..6] | off | anc-target <MAC> <mode> <strength> [scene] | switch <name> <true|false> | ai-off | log | stop'
     ;;

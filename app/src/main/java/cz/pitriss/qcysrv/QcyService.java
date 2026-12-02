@@ -47,10 +47,24 @@ public final class QcyService extends Service {
     }
 
     static JSONObject handleEqEdit(Intent intent) throws JSONException {
+        String action = intent.getAction();
+        boolean catalogStatus = EqTuneReceiver.CATALOG_ACTIVATION_STATUS.equals(action);
+        boolean catalogActivate = EqTuneReceiver.CATALOG_ACTIVATE.equals(action);
         QcyService service = active;
         if (service == null || service.connection == null)
-            throw new IllegalArgumentException("EQ editor requires an already running QCY service");
-        String action = intent.getAction();
+            throw new IllegalArgumentException((catalogStatus || catalogActivate ? "EQ catalog activation" : "EQ editor")
+                    + " requires an already running QCY service");
+        if (catalogStatus)
+            return service.connection.eqCatalogActivationStatus();
+        if (catalogActivate) {
+            String error = service.connection.activateEqCatalog(intent.getStringExtra("target_mac"),
+                    intent.getStringExtra("profile_id"), intent.getStringExtra("profile_revision"),
+                    intent.getStringExtra("profile_sha256"), intent.getStringExtra("confirmation"));
+            JSONObject result = service.connection.eqCatalogActivationStatus();
+            result.put("request_accepted", error == null);
+            if (error != null) result.put("request_error", error);
+            return result;
+        }
         String error = null;
         if (!EqTuneReceiver.EDIT_STATUS.equals(action)) {
             boolean apply = EqTuneReceiver.EDIT_APPLY.equals(action);

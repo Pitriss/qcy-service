@@ -21,13 +21,16 @@ public final class EqTuneReceiver extends BroadcastReceiver {
     static final String EDIT_STATUS = QcyApi.PREFIX + "EQ_EDIT_STATUS";
     static final String EDIT_HISTORY = QcyApi.PREFIX + "EQ_EDIT_HISTORY";
     static final String EDIT_RESTORE = QcyApi.PREFIX + "EQ_EDIT_RESTORE";
+    static final String CATALOG_ACTIVATE = QcyApi.PREFIX + "EQ_CATALOG_ACTIVATE";
+    static final String CATALOG_ACTIVATION_STATUS = QcyApi.PREFIX + "EQ_CATALOG_ACTIVATION_STATUS";
 
     @Override public void onReceive(Context context, Intent intent) {
         String action = intent.getAction();
         if (PREPARE.equals(action) || APPLY.equals(action) || RESTORE.equals(action)) {
             QcyService.handleEqTune(context, intent);
         } else if (EDIT_PLAN.equals(action) || EDIT_APPLY.equals(action) || EDIT_STATUS.equals(action)
-                || EDIT_HISTORY.equals(action) || EDIT_RESTORE.equals(action)) {
+                || EDIT_HISTORY.equals(action) || EDIT_RESTORE.equals(action)
+                || CATALOG_ACTIVATE.equals(action) || CATALOG_ACTIVATION_STATUS.equals(action)) {
             JSONObject result;
             try {
                 result = EDIT_HISTORY.equals(action) ? editHistory(context, intent)
@@ -36,6 +39,7 @@ public final class EqTuneReceiver extends BroadcastReceiver {
                 result = new JSONObject();
                 String detail = ex.getMessage();
                 try {
+                    if (CATALOG_ACTIVATE.equals(action)) result.put("request_accepted", false);
                     result.put("request_error", detail == null ? "EQ edit request failed" : detail);
                 } catch (JSONException ignored) {}
             }
